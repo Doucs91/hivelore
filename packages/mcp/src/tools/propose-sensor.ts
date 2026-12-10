@@ -34,6 +34,7 @@ import {
 import { z } from "zod";
 import type { HaiveContext } from "../context.js";
 import { astEngineAvailable, astLangForPath, runAstSensorOnContent } from "../ast-sensors.js";
+import { createRegexBudget, regexTimeoutGuidance, sensorInputLimitViolation } from "../regex-budget.js";
 
 export const ProposeSensorInputSchema = {
   memory_id: z.string().min(1).describe("Id of the gotcha/attempt memory this sensor protects."),
@@ -314,6 +315,30 @@ export async function proposeSensor(
   }
 
   const kind = input.kind ?? "regex";
+  // Every regex below is caller-written and runs on caller-supplied text. Cap the text first, then
+  // run each check inside one shared time budget, so a catastrophic-backtracking pattern is refused
+  // instead of freezing the server for every other tool call (ReDoS, 2026-12-10).
+  const limitViolation = sensorInputLimitViolation({ ...input, kind });
+  if (limitViolation) {
+    return {
+      accepted: false,
+      memory_id: input.memory_id,
+      severity: input.severity,
+      reason: "input-too-large",
+      guidance: limitViolation,
+      self_check: { silent_on_current: false, fires_on_bad: null, fired_on: [] },
+    };
+  }
+  const regexBudget = createRegexBudget();
+  const regexTimedOut = (): ProposeSensorOutput => ({
+    accepted: false,
+    memory_id: input.memory_id,
+    severity: input.severity,
+    reason: "regex-timeout",
+    guidance: regexTimeoutGuidance(),
+    self_check: { silent_on_current: false, fires_on_bad: null, fired_on: [] },
+  });
+
   if (kind === "regex") {
     if (!input.pattern) {
       return {
@@ -354,17 +379,28 @@ export async function proposeSensor(
     let re: RegExp | null = null;
     try { re = input.pattern?.trim() ? new RegExp(input.pattern, (input.flags ?? "").replace(/[gy]/g, "")) : null; } catch { re = null; }
     const bad = input.bad_example?.trim();
-    if (!re || !bad || !re.test(commandTextForGuards(bad)) || !input.message?.trim()) {
+    let firesOnBad: boolean | null = null;
+    let firesOnMention = false;
+    if (re && bad) {
+      const guardRe = re;
+      const probe = regexBudget.run(() => [
+        guardRe.test(commandTextForGuards(bad)),
+        guardRe.test(commandTextForGuards(`git commit -m "${bad}"`)),
+      ]);
+      if (!probe.ok) return regexTimedOut();
+      [firesOnBad, firesOnMention] = probe.value as [boolean, boolean];
+    }
+    if (!re || !bad || !firesOnBad || !input.message?.trim()) {
       return {
         accepted: false,
         memory_id: input.memory_id,
         severity: input.severity,
         reason: "invalid-command-guard",
         guidance: "kind=command requires a valid regex `pattern`, a `message`, and a `bad_example` command the pattern matches (e.g. 'npm publish --access public').",
-        self_check: { silent_on_current: false, fires_on_bad: re && bad ? re.test(commandTextForGuards(bad)) : null, fired_on: [] },
+        self_check: { silent_on_current: false, fires_on_bad: firesOnBad, fired_on: [] },
       };
     }
-    if (re.test(commandTextForGuards(`git commit -m "${bad}"`))) {
+    if (firesOnMention) {
       return {
         accepted: false,
         memory_id: input.memory_id,
@@ -772,7 +808,9 @@ export async function proposeSensor(
         self_check: { silent_on_current: false, fires_on_bad: null, fired_on: [] },
       };
     }
-    const presentIn = currentTargets.filter((t) => re.test(t.content));
+    const presence = regexBudget.run(() => currentTargets.filter((t) => re.test(t.content)));
+    if (!presence.ok) return regexTimedOut();
+    const presentIn = presence.value;
     if (currentTargets.length > 0 && presentIn.length === 0) {
       return {
         accepted: false,
@@ -827,7 +865,9 @@ export async function proposeSensor(
     last_fired: null,
   };
 
-  const verdict = judgeProposedSensor(sensor, { currentTargets, badExamples, correctExamples });
+  const judged = regexBudget.run(() => judgeProposedSensor(sensor, { currentTargets, badExamples, correctExamples }));
+  if (!judged.ok) return regexTimedOut();
+  const verdict = judged.value;
   const self_check = {
     silent_on_current: verdict.self_check.silent_on_current,
     fires_on_bad: verdict.self_check.fires_on_bad,
@@ -863,7 +903,9 @@ export async function proposeSensor(
         `If that code is CORRECT, this warning is noise: tighten the pattern or add an 'absent' companion. ` +
         `If the faulty code is merely still present, fix it, then re-propose at severity "block".`
       : "";
-  const guidance = [firesOnCurrentCaveat, proseSelfMatchCaveat(input.pattern!, input.flags, found.memory.body), personalScopeNudge.trim()]
+  // The prose note is advisory: if it cannot finish within what is left of the budget, drop it.
+  const proseCaveat = regexBudget.run(() => proseSelfMatchCaveat(input.pattern!, input.flags, found.memory.body));
+  const guidance = [firesOnCurrentCaveat, proseCaveat.ok ? proseCaveat.value : "", personalScopeNudge.trim()]
     .filter(Boolean)
     .join(" ");
 

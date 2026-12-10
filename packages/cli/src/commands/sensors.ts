@@ -49,7 +49,15 @@ import {
   type Memory,
   type Sensor,
 } from "@hivelore/core";
-import { astEngineAvailable, detectTestFrameworksForAnchors, readPresumedCorrectTargets, runAstSensorOnContent } from "@hivelore/mcp";
+import {
+  astEngineAvailable,
+  createRegexBudget,
+  detectTestFrameworksForAnchors,
+  readPresumedCorrectTargets,
+  regexTimeoutGuidance,
+  runAstSensorOnContent,
+  sensorInputLimitViolation,
+} from "@hivelore/mcp";
 import { executeCommandSensors } from "../utils/command-sensors.js";
 import { commandScopeHash, evaluation, gitHeadSha } from "../utils/sensor-evaluations.js";
 import { ui } from "../utils/ui.js";
@@ -732,6 +740,16 @@ export function registerSensors(program: Command): void {
         return;
       }
       const severity = opts.severity === "warn" ? "warn" : "block";
+      // Same limits and time budget as the MCP handler: the pattern and the bad example are both
+      // caller-supplied, so a catastrophic-backtracking regex must be refused, not run to completion.
+      const limitViolation = sensorInputLimitViolation({
+        kind: "regex",
+        pattern: opts.pattern,
+        absent: opts.absent,
+        bad_example: opts.badExample,
+        flags: opts.flags,
+      });
+      if (limitViolation) { rejectProposal(opts, "input-too-large", limitViolation); return; }
       try { new RegExp(opts.pattern, opts.flags ?? ""); if (opts.absent) new RegExp(opts.absent, opts.flags ?? ""); }
       catch (err) { rejectProposal(opts, "invalid-regex", `Invalid regex: ${String(err)}`); return; }
       // HEAD-first: the working tree may still contain the very bad pattern being documented.
@@ -755,7 +773,9 @@ export function registerSensors(program: Command): void {
         last_fired: null,
       };
 
-      const verdict = judgeProposedSensor(sensor, { currentTargets, badExamples, correctExamples });
+      const judged = createRegexBudget().run(() => judgeProposedSensor(sensor, { currentTargets, badExamples, correctExamples }));
+      if (!judged.ok) { rejectProposal(opts, "regex-timeout", regexTimeoutGuidance()); return; }
+      const verdict = judged.value;
       if (opts.json && !verdict.accepted) {
         console.log(JSON.stringify({
           accepted: verdict.accepted,
