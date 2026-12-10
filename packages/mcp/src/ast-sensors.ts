@@ -12,6 +12,7 @@
  * Lives in mcp (not core) because loading a native module is I/O; imported by the CLI (cli→mcp).
  */
 import path from "node:path";
+import { ABSENT_TEST_TIMEOUT_MS, boundedRegexTest } from "./regex-budget.js";
 
 export interface AstMatch {
   /** 1-indexed line range of the matched node. */
@@ -98,17 +99,28 @@ export function astLangForPath(filePath: string, explicitLanguage?: string): str
  * companion is often a property key (`idempotencyKey:`), which is a `property_identifier` node
  * that an identifier pattern cannot match structurally. The fallback stays scoped to the matched
  * node's text, so it cannot re-introduce file-wide false suppression.
+ *
+ * `absent` is caller-written, so the regex test is time-bounded: one that backtracks past the
+ * ceiling is remembered and answered by the substring test from then on, which caps the stall at
+ * one ceiling per distinct `absent` per process instead of one per matched node.
  */
+const runawayAbsentPatterns = new Set<string>();
 function absentPresentInNode(node: { find(p: string): unknown; text(): string }, absent: string): boolean {
   try {
     if (node.find(absent)) return true;
   } catch { /* not a valid sub-pattern — fall through to text test */ }
   const text = node.text();
+  if (runawayAbsentPatterns.has(absent)) return text.includes(absent);
+  let re: RegExp;
   try {
-    return new RegExp(absent).test(text);
+    re = new RegExp(absent);
   } catch {
     return text.includes(absent);
   }
+  const hit = boundedRegexTest(re, text, ABSENT_TEST_TIMEOUT_MS);
+  if (hit !== null) return hit;
+  runawayAbsentPatterns.add(absent);
+  return text.includes(absent);
 }
 
 /**
