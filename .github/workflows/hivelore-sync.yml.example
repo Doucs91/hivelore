@@ -22,7 +22,7 @@ jobs:
       - name: install hivelore
         # Pinned to the CLI that generated this file: an unpinned install runs whatever was
         # published last, with no review in between (field report #10 §4).
-        run: npm install -g @hivelore/cli@0.68.4 --no-fund --no-audit
+        run: npm install -g @hivelore/cli@0.69.0 --no-fund --no-audit
       - name: inspect memory health (read only)
         shell: bash
         run: |
@@ -84,7 +84,7 @@ jobs:
         with:
           fetch-depth: 100
           persist-credentials: false
-      - uses: Doucs91/hivelore/packages/github-action@v0.68.4
+      - uses: Doucs91/hivelore/packages/github-action@v0.69.0
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           max-memories: '5'

@@ -587,6 +587,8 @@ export function selectCommandSensors(
     const sensor = memory.frontmatter.sensor;
     if (!sensor) continue;
     if (sensor.kind !== "shell" && sensor.kind !== "test") continue;
+    // A replay-only proof needs history or a slow build: `sensors replay` runs it, the gate never does.
+    if (sensor.replay_only) continue;
     const command = sensor.command?.trim();
     if (!command) continue;
     const anchorPaths = memory.frontmatter.anchor.paths;
@@ -726,7 +728,7 @@ export interface SensorWeakening {
   file: string;
   /** Memory id derived from the filename (best-effort). */
   memory_id: string;
-  change: "severity-demoted" | "oracle-changed" | "oracle-removed" | "sensor-removed" | "memory-deleted" | "suppression-broadened";
+  change: "severity-demoted" | "oracle-changed" | "oracle-removed" | "sensor-removed" | "memory-deleted" | "suppression-broadened" | "gate-removed";
   detail: string;
 }
 
@@ -774,6 +776,7 @@ const SENSOR_ABSENT_KEY_RE = /^\s*absent:\s*(.*)$/;
 const SEVERITY_BLOCK_RE = /^\s*severity:\s*['"]?block['"]?\s*$/;
 const SEVERITY_WARN_RE = /^\s*severity:\s*['"]?warn['"]?\s*$/;
 const SENSOR_BLOCK_START_RE = /^\s*sensor:\s*$/;
+const REPLAY_ONLY_TRUE_RE = /^\s*replay_only:\s*true\s*$/;
 
 /**
  * Detect diff hunks that WEAKEN the enforcement surface: demoting a block sensor to warn, changing
@@ -848,6 +851,12 @@ export function detectSensorWeakening(diff: string): SensorWeakening[] {
       } else if (replacement.trim() !== line.trim()) {
         flag("oracle-changed", `sensor ${key} changed`);
       }
+    }
+
+    // `replay_only: true` takes an existing sensor out of the commit gate altogether.
+    if (file.added.some((l) => REPLAY_ONLY_TRUE_RE.test(l)) && !file.removed.some((l) => REPLAY_ONLY_TRUE_RE.test(l))) {
+      const newSensor = file.added.some((l) => SENSOR_BLOCK_START_RE.test(l)) && !file.removed.some((l) => SENSOR_ORACLE_KEY_RE.test(l));
+      if (!newSensor) flag("gate-removed", "sensor marked replay_only — the commit gate no longer runs it");
     }
 
     // `absent` suppresses matches: ADDING or CHANGING it broadens what the sensor ignores.
