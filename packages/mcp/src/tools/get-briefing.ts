@@ -48,6 +48,7 @@ import {
   type UsageIndex,
   memoryRuleLine,
   findDocCaveats,
+  taskDocKeys,
   loadDocFiles,
   type DocCaveatsResult,
 } from "@hivelore/core";
@@ -1014,7 +1015,9 @@ export async function getBriefing(
   let docCaveats: DocCaveatsResult = { caveats: [], mentions: [] };
   if ((input.files.length > 0 || input.symbols.length > 0) && adaptiveConfig.docCaveats !== false) {
     try {
-      docCaveats = findDocCaveats(loadDocFiles(ctx.paths.root), { files: input.files, symbols: input.symbols });
+      docCaveats = findDocCaveats(loadDocFiles(ctx.paths.root), {
+        files: input.files, symbols: input.symbols, keys: taskDocKeys(input.task),
+      });
     } catch {
       /* docs are a bonus — never fail a briefing on them */
     }

@@ -11,6 +11,15 @@ import {
 import { loadMemoriesFromDir } from "../utils/fs.js";
 import { ui } from "../utils/ui.js";
 
+/**
+ * Validating a decision or gotcha that names no blind spot is how "validated · must_read" ended up
+ * on "no violation reports for 7 days" — evidence that could never have seen the failing path
+ * (field report #9 §1, replayed in the 2026-12-11 pilot). Approval is the human moment to ask.
+ */
+export function missingBlindSpot(fm: { type: string; cannot_detect?: string }): boolean {
+  return (fm.type === "decision" || fm.type === "gotcha") && !fm.cannot_detect?.trim();
+}
+
 interface ApproveOptions {
   all?: boolean;
   pending?: boolean;
@@ -58,6 +67,13 @@ export function registerMemoryApprove(memory: Command): void {
           count++;
         }
         ui.success(`Approved ${count} memor${count === 1 ? "y" : "ies"} (status=validated)`);
+        const blind = candidates.filter((c) => missingBlindSpot(c.memory.frontmatter));
+        if (blind.length > 0) {
+          ui.info(
+            `${blind.length} decision/gotcha name no blind spot — for each, say what its evidence could not see: ` +
+            `hivelore memory update <id> --cannot-detect "…"  (${blind.slice(0, 3).map((c) => c.memory.frontmatter.id).join(", ")}${blind.length > 3 ? ", …" : ""})`,
+          );
+        }
         return;
       }
 
@@ -91,5 +107,11 @@ export function registerMemoryApprove(memory: Command): void {
       await writeFile(found.filePath, serializeMemory(next), "utf8");
       ui.success(`Approved ${id} (status=validated, by=${validatedBy})`);
       ui.info(path.relative(root, found.filePath));
+      if (missingBlindSpot(found.memory.frontmatter)) {
+        ui.info(
+          `What could this ${found.memory.frontmatter.type}'s evidence NOT see? Record it so agents get the limit with the rule: ` +
+          `hivelore memory update ${id} --cannot-detect "…"`,
+        );
+      }
     });
 }

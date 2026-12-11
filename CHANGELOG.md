@@ -4,6 +4,40 @@ All notable changes to Hivelore are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) loosely and the
 project follows semantic versioning once it ships its first stable release.
 
+## [0.68.4] — What replaying three real incidents found
+
+A pilot replayed the incidents behind field reports #8, #9 and #11 on 0.65.0 and 0.68.3, red before
+the fix and green after. The three fixes held; the replays found what the unit tests did not.
+Reviewed by Codex before release.
+
+- **`[skip ci]` guard works in every repository (#8 §1).** The commit-msg guard counted only
+  Hivelore's own `packages/*/src/` as code, so `[skip ci]` next to `src/main/java/…` passed silently
+  in user repositories. It now counts everything except `.ai/` and prose files (`*.md`, `*.txt`…),
+  including deletions and both sides of a rename, and recognises `[actions skip]`.
+- **A warning before a squash skips CI (#8 §1).** A squash-merge made on GitHub runs no local hook.
+  - The PR comment opens with a warning, and the workflow emits a `::warning::`, when a PR that
+    changes code contains a commit carrying a CI-skip directive. GitHub's default squash message
+    lists every commit. The warning is phrased as a risk: the repository's squash setting and the
+    final edited message decide.
+  - The comment reads every page of the PR's files, deletions and renames included, and is refreshed
+    once the risk is gone.
+  - GitHub also skips `pull_request` workflows when the PR's *head* commit carries the directive. The
+    generated `hivelore-sync.yml` therefore gains a `skip-ci-guard` job on `pull_request_target`, which
+    is not skipped. It reads PR metadata through the API only: no checkout, no PR code, `pull-requests:
+    read`. In a repository whose managed workflow predates it, `hivelore init --with-ci` writes
+    `hivelore-sync.yml.candidate` to review instead of overwriting the existing file.
+- **Briefings use the keys the task names (#9 §1).**
+  - `get_briefing` and `hivelore briefing` pass the task's backticked and compound tokens
+    (`worker-src`, `spring.jpa.open-in-view`) to doc caveats.
+  - A briefing asked while planning "add worker-src" now delivers the doc warning that only the edit
+    hook gave before.
+  - A task that names no key keeps the quiet default.
+- **Approval asks for the blind spot (#9 §1).** `memory approve` on a decision or gotcha without
+  `cannot_detect` prints the command to record what its evidence could not see.
+- **Tests report a silent CLI as an execution failure (#11).** The finish tests parsed stdout in
+  their `catch`, so "the CLI wrote nothing" surfaced as `Unexpected end of JSON input`. They now
+  report the exit code and stderr.
+
 ## [0.68.3] — `propose_sensor` no longer freezes on a runaway regex
 
 - **Security: caller-supplied regexes are time-bounded (ReDoS, CWE-1333).** `propose_sensor`, the

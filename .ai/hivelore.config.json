@@ -46,5 +46,5 @@
     "runCommandSensors": true,
     "evalRegressionGate": "block"
   },
-  "cliVersion": "0.68.3"
+  "cliVersion": "0.68.4"
 }
