@@ -158,6 +158,21 @@ describe("hivelore sensors replay", () => {
     expect(JSON.parse(res.stdout)).toMatchObject({ state: "mismatch", red: { state: "mismatch" } });
   });
 
+  it("an old revision that simply lacks the function is not a proof (exit 1, names the symbol)", async () => {
+    await writeFile(path.join(repo, "src/api.js"), "module.exports = { a: () => 1 };\n");
+    await git(repo, ["add", "."]);
+    await git(repo, ["commit", "-q", "-m", "before the feature"]);
+    const before = await git(repo, ["rev-parse", "HEAD"]);
+    await writeFile(path.join(repo, "src/api.js"), "module.exports = { a: () => 1, b: () => 2 };\n");
+    await git(repo, ["commit", "-q", "-am", "feat: add b"]);
+    const id = await writeMemory("api-absent", { command: "node -e \"if (require('./src/api.js').b() !== 2) process.exit(1)\"", red_ref: before });
+    const res = await cli(repo, ["sensors", "replay", id, "--commands", "--json"]);
+    expect(res.code).toBe(1);
+    const out = JSON.parse(res.stdout);
+    expect(out).toMatchObject({ state: "execution_error", red: { state: "execution_error" }, green: { state: "match" } });
+    expect(out.red.detail).toContain("is not a function");
+  });
+
   it("an unknown incident revision is unavailable, not a failure of the code", async () => {
     const id = await writeMemory("calc-gone", { command: "true", red_ref: "0123456789abcdef0123456789abcdef01234567" });
     const out = JSON.parse((await cli(repo, ["sensors", "replay", id, "--commands", "--json"])).stdout);

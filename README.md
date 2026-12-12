@@ -120,6 +120,8 @@ incident in a scratch worktree and requires the oracle to FAIL there — the sen
 `red_proven: true`, shown in the prevention receipt. A crash is **not** a RED: if the oracle errors
 before reaching its assertion on the incident state (the guarded code doesn't exist yet, an import
 or syntax error, "no tests found"), the replay reports `red-unrunnable` and refuses to claim proof.
+Nor is a missing name (`b is not a function`, `undefined: Cap`), even next to a failed assertion: it may only
+mean the code did not exist yet. If that error *is* the symptom, say so with `replay_contract: tree`.
 Full behaviour verification (test generation, LLM evals) remains your test suite's job.
 
 **Replay the proof any time (v0.69.0).** The sensor keeps `red_ref` (and `fix_ref`) as full SHAs, so

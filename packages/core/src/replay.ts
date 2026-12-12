@@ -17,6 +17,8 @@
  * Core stays pure: the CLI creates worktrees and runs commands, then calls these functions.
  */
 
+import { UNESTABLISHED_RED } from "./sensors.js";
+
 export type ReplaySide = "red" | "green";
 export type ReplayState = "match" | "mismatch" | "unavailable" | "execution_error";
 
@@ -31,6 +33,8 @@ export interface ReplayRunObservation {
   result_text?: string;
   /** The runner's output looks like a harness failure (module not found, no tests…), not an assertion. */
   harness_error?: boolean;
+  /** The output names a symbol missing from this revision: the cause of the failure is not established (see `unestablishedRedLine`). */
+  missing_name?: string;
 }
 
 export interface ReplaySideResult {
@@ -128,6 +132,7 @@ export function judgeReplaySide(
       : { ...base, state: "mismatch", detail: `the oracle fails after the fix — ${lastLine(run.output_tail) || `exit ${run.exit_code}`}` };
   }
   if (passed) return { ...base, state: "mismatch", detail: "the oracle PASSES on the incident state — it does not catch the incident" };
+  if (run.missing_name) return { ...base, state: "execution_error", detail: `${UNESTABLISHED_RED} — ${run.missing_name}` };
   return { ...base, state: "match", detail: `the oracle fails on the incident — ${lastLine(run.output_tail) || `exit ${run.exit_code}`}` };
 }
 

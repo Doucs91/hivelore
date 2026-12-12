@@ -21,6 +21,7 @@ import {
   combineReplay,
   expectedOutcome,
   isHarnessErrorOutput,
+  unestablishedRedLine,
   judgeReplaySide,
   replayResultFile,
   scrubbedCommandEnv,
@@ -111,7 +112,8 @@ async function runCommand(command: string, cwd: string, env: NodeJS.ProcessEnv, 
     if (e.killed || e.signal === "SIGTERM") return { ran: false, exit_code: null, timed_out: true, output_tail: output };
     if (typeof e.code !== "number") return { ran: false, exit_code: null, output_tail: output || String(err) };
     if (e.code === 126 || e.code === 127) return { ran: false, exit_code: e.code, output_tail: output || "command not found" };
-    return { ran: true, exit_code: e.code, output_tail: output, harness_error: isHarnessErrorOutput(output) };
+    const missing = unestablishedRedLine(`${e.stdout ?? ""}\n${e.stderr ?? ""}`);
+    return { ran: true, exit_code: e.code, output_tail: output, harness_error: isHarnessErrorOutput(output), ...(missing ? { missing_name: missing } : {}) };
   }
 }
 

@@ -5,6 +5,7 @@ import {
   detectSensorWeakening,
   judgeReplaySide,
   renderReplayProof,
+  unestablishedRedLine,
   selectCommandSensors,
   type Memory,
   type ReplayResult,
@@ -70,9 +71,44 @@ describe("judgeReplaySide — exit-code contract (legacy oracles)", () => {
     expect(judgeReplaySide("green", SHA_GREEN, "exit-code", { ran: true, exit_code: 1, output_tail: "No test files found", harness_error: true }).state).toBe("execution_error");
   });
 
+  it("RED that stops on a missing name establishes no incident; GREEN with the same error is a mismatch", () => {
+    const run = { ran: true, exit_code: 1, output_tail: "Node.js v24", missing_name: "TypeError: m.b is not a function" };
+    const red = judgeReplaySide("red", SHA_RED, "exit-code", run);
+    expect(red.state).toBe("execution_error");
+    expect(red.detail).toContain("cause of the failure not established");
+    expect(red.detail).toContain("m.b is not a function");
+    expect(judgeReplaySide("green", SHA_GREEN, "exit-code", run).state).toBe("mismatch");
+    // A structured scenario may confirm that this error IS the expected symptom.
+    expect(judgeReplaySide("red", SHA_RED, "tree", { ...run, exit_code: 0, result_text: '{"verdict":"match"}' }).state).toBe("match");
+  });
+
   it("a harness error, a timeout or a missing command proves nothing", () => {
     expect(judgeReplaySide("red", SHA_RED, "exit-code", { ran: true, exit_code: 1, output_tail: "Cannot find module", harness_error: true }).state).toBe("execution_error");
     expect(judgeReplaySide("red", SHA_RED, "exit-code", { ran: false, exit_code: null, timed_out: true, output_tail: "" }).state).toBe("execution_error");
+  });
+});
+
+describe("unestablishedRedLine", () => {
+  it("names the missing symbol in the runtimes we know", () => {
+    const stack = Array.from({ length: 20 }, (_, i) => `    at frame${i} (node:internal:1:1)`).join("\n");
+    expect(unestablishedRedLine(`[eval]:1\n\nTypeError: require(...).b is not a function\n${stack}\n\nNode.js v24`)).toBe("TypeError: require(...).b is not a function");
+    for (const line of [
+      "ReferenceError: cap is not defined", "E   AttributeError: module 'm' has no attribute 'cap'", "NameError: name 'cap' is not defined",
+      "./cap_test.go:7:5: undefined: Cap", "Foo.java:3: error: cannot find symbol", "error[E0425]: cannot find function `cap` in this scope",
+    ]) expect(unestablishedRedLine(`x\n${line}\ny`), line).toBeTruthy();
+  });
+
+  it("leaves real failures alone", () => {
+    for (const out of [
+      "AssertionError: expected 1 to be 2", "E       assert 1 == 2", "TypeError: Cannot read properties of undefined (reading 'id')", "exit 1", "",
+    ]) expect(unestablishedRedLine(out), out).toBeUndefined();
+  });
+
+  it("an assertion next to a missing name establishes nothing (Codex review)", () => {
+    for (const out of [
+      "AssertionError: expected 1 to be 2\nTypeError: a is not a function", // another test failed
+      "AssertionError: expected [Function] to not throw an error but 'TypeError: a is not a function' was thrown",
+    ]) expect(unestablishedRedLine(out), out).toContain("a is not a function");
   });
 });
 

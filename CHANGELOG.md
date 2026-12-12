@@ -4,6 +4,22 @@ All notable changes to Hivelore are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) loosely and the
 project follows semantic versioning once it ships its first stable release.
 
+## [0.69.1] — A function that did not exist yet is not an incident
+
+- **`sensors replay` and `--red-ref` no longer accept a missing name as a proof.** With an exit-code
+  oracle, a revision that simply lacked the guarded function failed with `TypeError: b is not a
+  function`, and 0.69.0 called that `match`. The error text cannot tell a feature that was not written
+  yet from a real bug, so the RED side now answers `execution_error` ("cause of the failure not
+  established"), and arming answers `red-unrunnable`. It covers JavaScript, Python, Ruby, Go, Java and
+  Rust wording. The complete output is read, because a stack trace pushes the line out of its tail.
+- A failed assertion in the same output does not rescue the proof: it may come from another test, or from
+  the missing name itself (`expect(() => f()).not.toThrow()`). When that error *is* the symptom, a
+  `replay_contract: tree` scenario can confirm it.
+- The GREEN side and the commit gate are unchanged: a failing oracle there is still a failure.
+- Existing proofs are not rewritten. `hivelore sensors replay <id>` re-checks one.
+
+Found while measuring 30 real fixes for 0.70: 5 of them failed on the old code only for this reason.
+
 ## [0.69.0] — Incident proofs anyone can replay
 
 The pilot of field reports #8, #9 and #11 showed the method that matters: replay a real incident,
