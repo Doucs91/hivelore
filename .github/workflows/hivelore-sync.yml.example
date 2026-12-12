@@ -1,12 +1,16 @@
 name: hivelore-sync
 on:
   push:
-    branches: [main, master, develop]
+    branches: ["main","master","develop"]
   pull_request:
+  # Not skipped by a CI-skip directive (GitHub honours those on push and pull_request only), so the
+  # skip-ci guard below still runs when the PR's head commit carries one (field report #8 §1).
+  pull_request_target:
 permissions:
   contents: read
 jobs:
   memory-health:
+    if: github.event_name != 'pull_request_target'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -16,7 +20,9 @@ jobs:
         with:
           node-version: '20'
       - name: install hivelore
-        run: npm install -g @hivelore/cli@0.68.3 --no-fund --no-audit
+        # Pinned to the CLI that generated this file: an unpinned install runs whatever was
+        # published last, with no review in between (field report #10 §4).
+        run: npm install -g @hivelore/cli@0.69.1 --no-fund --no-audit
       - name: inspect memory health (read only)
         shell: bash
         run: |
@@ -36,6 +42,37 @@ jobs:
       - name: unconfigured regression gate
         if: hashFiles('.ai/eval/baseline.json') == ''
         run: echo "Regression gate not configured; no quality result claimed." >> "$GITHUB_STEP_SUMMARY"
+  skip-ci-guard:
+    # Reads PR metadata through the API only: no checkout, no PR code runs with this token.
+    if: github.event_name == 'pull_request_target'
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: read
+    steps:
+      - name: warn when a squash-merge could inherit a CI-skip directive
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+        shell: bash
+        run: |
+          gh api --paginate "repos/$REPO/pulls/$PR/commits" --jq '.[] | [.sha, .commit.message] | @json' > "$RUNNER_TEMP/commits.jsonl"
+          gh api --paginate "repos/$REPO/pulls/$PR/files" --jq '.[] | [.filename, (.previous_filename // "")] | @json' > "$RUNNER_TEMP/files.jsonl"
+          node -e "
+          const fs = require('fs');
+          const rows = (f) => fs.readFileSync(f, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+          const re = /\[(skip ci|ci skip|no ci|skip actions|actions skip)\]|\*\*\*NO_CI\*\*\*|skip-checks: *true/i;
+          const dir = process.env.RUNNER_TEMP;
+          const code = rows(dir + '/files.jsonl').flat().filter(Boolean)
+            .some((f) => !f.startsWith('.ai/') && !/\.(md|mdx|markdown|txt|rst|adoc)$/i.test(f));
+          const hits = rows(dir + '/commits.jsonl')
+            .filter(([, m]) => re.test(m.split('\n').filter((l) => !l.startsWith('#')).join('\n')))
+            .map(([sha]) => sha.slice(0, 7));
+          if (code && hits.length) {
+            console.log('::warning::' + hits.length + ' commit(s) carry a CI-skip directive (' + hits.join(', ') + '): a squash-merge could skip CI on the target branch. Check the final commit message, or use a merge commit.');
+            fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, 'A squash-merge of this PR could skip CI: commits ' + hits.join(', ') + ' carry a CI-skip directive.\n');
+          }
+          "
   pr-memory-check:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
@@ -47,7 +84,7 @@ jobs:
         with:
           fetch-depth: 100
           persist-credentials: false
-      - uses: Doucs91/hivelore/packages/github-action@main
+      - uses: Doucs91/hivelore/packages/github-action@v0.69.1
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           max-memories: '5'

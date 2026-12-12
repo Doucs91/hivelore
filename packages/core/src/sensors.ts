@@ -587,6 +587,8 @@ export function selectCommandSensors(
     const sensor = memory.frontmatter.sensor;
     if (!sensor) continue;
     if (sensor.kind !== "shell" && sensor.kind !== "test") continue;
+    // A replay-only proof needs history or a slow build: `sensors replay` runs it, the gate never does.
+    if (sensor.replay_only) continue;
     const command = sensor.command?.trim();
     if (!command) continue;
     const anchorPaths = memory.frontmatter.anchor.paths;
@@ -726,7 +728,7 @@ export interface SensorWeakening {
   file: string;
   /** Memory id derived from the filename (best-effort). */
   memory_id: string;
-  change: "severity-demoted" | "oracle-changed" | "oracle-removed" | "sensor-removed" | "memory-deleted" | "suppression-broadened";
+  change: "severity-demoted" | "oracle-changed" | "oracle-removed" | "sensor-removed" | "memory-deleted" | "suppression-broadened" | "gate-removed";
   detail: string;
 }
 
@@ -774,6 +776,7 @@ const SENSOR_ABSENT_KEY_RE = /^\s*absent:\s*(.*)$/;
 const SEVERITY_BLOCK_RE = /^\s*severity:\s*['"]?block['"]?\s*$/;
 const SEVERITY_WARN_RE = /^\s*severity:\s*['"]?warn['"]?\s*$/;
 const SENSOR_BLOCK_START_RE = /^\s*sensor:\s*$/;
+const REPLAY_ONLY_TRUE_RE = /^\s*replay_only:\s*true\s*$/;
 
 /**
  * Detect diff hunks that WEAKEN the enforcement surface: demoting a block sensor to warn, changing
@@ -848,6 +851,12 @@ export function detectSensorWeakening(diff: string): SensorWeakening[] {
       } else if (replacement.trim() !== line.trim()) {
         flag("oracle-changed", `sensor ${key} changed`);
       }
+    }
+
+    // `replay_only: true` takes an existing sensor out of the commit gate altogether.
+    if (file.added.some((l) => REPLAY_ONLY_TRUE_RE.test(l)) && !file.removed.some((l) => REPLAY_ONLY_TRUE_RE.test(l))) {
+      const newSensor = file.added.some((l) => SENSOR_BLOCK_START_RE.test(l)) && !file.removed.some((l) => SENSOR_ORACLE_KEY_RE.test(l));
+      if (!newSensor) flag("gate-removed", "sensor marked replay_only — the commit gate no longer runs it");
     }
 
     // `absent` suppresses matches: ADDING or CHANGING it broadens what the sensor ignores.
@@ -1045,6 +1054,38 @@ export function isHarnessErrorOutput(output: string): boolean {
   if (!output) return false;
   return HARNESS_ERROR_SIGNATURES.some((re) => re.test(output));
 }
+
+/**
+ * The line naming a missing symbol (`b is not a function`, `undefined: Foo`) in a failed RED run;
+ * undefined when there is none. Pass the COMPLETE output: a stack trace pushes that line out of any tail.
+ *
+ * On a pre-fix revision it usually means the guarded API did not exist YET — a feature, not an
+ * incident — but the text alone cannot tell it from a real bug that throws the same error. So the
+ * cause is not established and the caller must not claim a proof, even when an assertion failed too:
+ * it may belong to another test, or be caused by the missing name (`expect(() => f()).not.toThrow()`).
+ * A scenario whose expected symptom really is such an error says so with `replay_contract: tree`.
+ *
+ * Only for proving a RED (arming, replay). Never for the gate, where a failing oracle must stay a
+ * failure, and never for the GREEN side, where it means the fix does not hold.
+ */
+export function unestablishedRedLine(output: string): string | undefined {
+  return output.split("\n").find((l) => MISSING_NAME_SIGNATURES.some((re) => re.test(l)))?.trim().slice(0, 200);
+}
+
+/** Why such a RED is not a proof (shared by arming and replay). */
+export const UNESTABLISHED_RED =
+  "cause of the failure not established: the oracle hit a name missing from this revision, which may only mean the code did not exist yet";
+
+const MISSING_NAME_SIGNATURES: RegExp[] = [
+  /\bTypeError: .*\bis not a (?:function|constructor)\b/, // JS call of a missing export
+  /\bReferenceError: .*\bis not defined\b/,               // JS
+  /\bAttributeError: .*\bhas no attribute\b/,             // python
+  /\bNameError: /,                                        // python, ruby
+  /\bNoMethodError\b/,                                     // ruby
+  /^\S+\.go:\d+:\d+: undefined: /,                        // go
+  /error: cannot find symbol/,                             // javac
+  /error\[E0(?:425|432|433|599)\]/,                        // rustc: unresolved name/import/method
+];
 
 const HARNESS_ERROR_SIGNATURES: RegExp[] = [
   /cannot find module/i,           // node CJS require of a missing file/dep

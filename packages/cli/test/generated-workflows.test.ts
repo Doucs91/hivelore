@@ -75,6 +75,27 @@ describe("generated GitHub Actions workflows", () => {
       expect(doc.on!.pull_request ?? null).toBeNull();
     });
 
+    // Field report #8 §1, replayed 2026-12-11: GitHub skips push and pull_request workflows when the
+    // head commit carries a CI-skip directive, so a warning living there is silenced by the very
+    // commit it warns about. pull_request_target is not skipped; the guard must stay metadata-only.
+    it("guards squash-merges from CI-skip directives on pull_request_target, without running PR code", () => {
+      const doc = parse(CI_WORKFLOW) as {
+        on?: Record<string, unknown>;
+        jobs: Record<string, { if?: string; permissions?: Record<string, string>; steps: Array<{ uses?: string; run?: string }> }>;
+      };
+      expect(doc.on).toHaveProperty("pull_request_target");
+      const guard = doc.jobs["skip-ci-guard"]!;
+      expect(guard.if).toBe("github.event_name == 'pull_request_target'");
+      expect(guard.permissions).toEqual({ "pull-requests": "read" });
+      expect(guard.steps.some((st) => st.uses?.startsWith("actions/checkout"))).toBe(false);
+      expect(guard.steps[0]!.run).toContain("actions skip");
+      // Every other job keeps away from pull_request_target (it runs with the base repo's token).
+      for (const [name, job] of Object.entries(doc.jobs)) {
+        if (name === "skip-ci-guard") continue;
+        expect(job.if ?? "", name).toMatch(/pull_request'|!= 'pull_request_target'/);
+      }
+    });
+
     it("never writes or pushes team knowledge from CI", () => {
       expect(CI_WORKFLOW).not.toContain("git push");
       expect(CI_WORKFLOW).not.toContain("contents: write");

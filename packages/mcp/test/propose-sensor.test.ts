@@ -563,6 +563,21 @@ describe("proposeSensor — prove-RED (red_ref) and env containment", () => {
     expect(out.guidance).toMatch(/proves nothing|could not RUN/i);
   });
 
+  it("rejects a RED that only says the function did not exist yet (TypeError, no assertion)", async () => {
+    const { execSync } = await import("node:child_process");
+    const git = (cmd: string) => execSync(cmd, { cwd: workDir, stdio: "pipe" });
+    await writeFile(path.join(workDir, "src/mod.js"), "module.exports = { a: () => 1 };\n", "utf8");
+    git("git add -A && git commit -m before-feature");
+    const before = execSync("git rev-parse HEAD", { cwd: workDir, encoding: "utf8" }).trim();
+    await writeFile(path.join(workDir, "src/mod.js"), "module.exports = { a: () => 1, b: () => 2 };\n", "utf8");
+    git("git add -A && git commit -m add-feature");
+    const out = await propose(`node -e "if (require('./src/mod.js').b() !== 2) process.exit(1)"`, before);
+    expect(out.accepted).toBe(false);
+    expect(out.reason).toBe("red-unrunnable");
+    expect(out.guidance).toContain("cause of the failure not established");
+    expect(out.guidance).toContain("is not a function");
+  });
+
   it("rejects red-ref-invalid on a bogus ref, and requires red_ref for block", async () => {
     const bad = await propose(oracle, "not-a-real-ref-xyz");
     expect(bad.accepted).toBe(false);

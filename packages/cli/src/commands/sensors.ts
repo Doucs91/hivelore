@@ -59,6 +59,7 @@ import {
   sensorInputLimitViolation,
 } from "@hivelore/mcp";
 import { executeCommandSensors } from "../utils/command-sensors.js";
+import { replaySensor, saveReplayResult } from "../utils/replay.js";
 import { commandScopeHash, evaluation, gitHeadSha } from "../utils/sensor-evaluations.js";
 import { ui } from "../utils/ui.js";
 
@@ -102,6 +103,7 @@ interface SensorsProposeOptions {
   message?: string;
   incident?: string;
   redRef?: string;
+  fixRef?: string;
   fromFix?: string;
   flags?: string;
   paths?: string;
@@ -582,6 +584,7 @@ export function registerSensors(program: Command): void {
     .option("--message <text>", "fix message shown when it fires")
     .option("--incident <ref>", "provenance: the incident this sensor guards (e.g. 'prod #442') — shown when it fires and in the receipt")
     .option("--red-ref <ref>", "kind=shell|test: pre-fix commit/ref — validation replays it in a scratch worktree and requires the oracle to FAIL there (records red_proven)")
+    .option("--fix-ref <ref>", "kind=shell|test: the commit that fixed the incident (recorded for `why` and `sensors replay`)")
     .option("--flags <flags>", "regex flags (e.g. i)")
     .option("--paths <csv>", "override scope paths (defaults to the memory anchors)")
     .option("--exclude <csv>", "paths the sensor must NOT fire on, even inside --paths (e.g. '**/*.test.*,**/__tests__/**' for a production-only lesson)")
@@ -679,6 +682,7 @@ export function registerSensors(program: Command): void {
             message: opts.message,
             incident: opts.incident,
             red_ref: opts.redRef,
+            fix_ref: opts.fixRef,
             flags: undefined,
             paths: opts.paths ? opts.paths.split(",").map((p) => p.trim()).filter(Boolean) : [],
             exclude: opts.exclude ? opts.exclude.split(",").map((p) => p.trim()).filter(Boolean) : [],
@@ -962,6 +966,63 @@ export function registerSensors(program: Command): void {
       ui.info(`  2. Run ${scaffolds.length > 1 ? "them" : "it"}: ${scaffolds.map((s) => s.runCommand).join("  &&  ")}`);
       ui.info("  3. Arm it as a deterministic gate:");
       console.log(`     ${proposeCmd}`);
+    });
+
+  sensors
+    .command("replay <memory-id>")
+    .description(
+      "Replay a shell/test oracle's incident proof: it must FAIL at the incident revision (red_ref, or\n" +
+      "  --red) and PASS at --green (default HEAD), each in a scratch worktree. Prints match, mismatch,\n" +
+      "  unavailable or execution_error; the last result is kept for `hivelore why`. Exit 0 only on match.",
+    )
+    .option("--red <ref>", "incident revision (default: the sensor's red_ref)")
+    .option("--green <ref>", "revision that must pass", "HEAD")
+    .option("--commands", "run it even if enforcement.runCommandSensors is not true (it executes repo-authored commands)", false)
+    .option("--json", "machine-readable output", false)
+    .option("-d, --dir <dir>", "project root")
+    .action(async (id: string, opts: { red?: string; green: string; commands?: boolean; json?: boolean; dir?: string }) => {
+      const root = findProjectRoot(opts.dir);
+      const paths = resolveHaivePaths(root);
+      const found = (await loadMemoriesFromDir(paths.memoriesDir)).find((l) => l.memory.frontmatter.id === id);
+      const sensor = found?.memory.frontmatter.sensor;
+      if (!found || !sensor || (sensor.kind !== "shell" && sensor.kind !== "test") || !sensor.command?.trim()) {
+        ui.error(`Memory ${id} has no shell/test sensor to replay.`);
+        process.exitCode = 1;
+        return;
+      }
+      const red = opts.red ?? sensor.red_ref;
+      if (!red) {
+        ui.error(`${id} records no incident revision: pass --red <pre-fix-ref> (and arm it with \`sensors propose --red-ref\` to keep it).`);
+        process.exitCode = 1;
+        return;
+      }
+      // Replays run repo-authored commands: same opt-in as the gate's command sensors.
+      const config = await loadConfig(paths).catch(() => ({} as Awaited<ReturnType<typeof loadConfig>>));
+      if (config.enforcement?.runCommandSensors !== true && !opts.commands) {
+        // stderr: --json output must stay parseable.
+        console.error(
+          `Replaying runs a repository-authored command (${sensor.command.trim()}), and command sensors are not enabled here.\n` +
+          `  Allow it once: hivelore sensors replay ${id} --commands\n` +
+          "  Or for the repo: set enforcement.runCommandSensors: true in .ai/hivelore.config.json",
+        );
+        process.exitCode = 1;
+        return;
+      }
+      const result = await replaySensor(root, id, sensor, { red, green: opts.green }, found.filePath);
+      await saveReplayResult(paths, result);
+      if (opts.json) {
+        console.log(JSON.stringify(result, null, 2));
+      } else {
+        const icon = result.state === "match" ? "✓" : result.state === "unavailable" ? "•" : "✗";
+        console.log(`${icon} ${id}: ${result.state}`);
+        console.log(`  red   ${result.red.sha.slice(0, 7)}  ${result.red.state.padEnd(15)} ${result.red.detail}`);
+        console.log(`  green ${result.green.sha.slice(0, 7)}  ${result.green.state.padEnd(15)} ${result.green.detail}`);
+        if (sensor.incident) console.log(ui.dim(`  incident: ${sensor.incident}${sensor.fix_ref ? ` · fixed in ${sensor.fix_ref.slice(0, 7)}` : ""}`));
+      }
+      if (result.runner?.working_copy && !opts.json) {
+        console.log(ui.dim("  runner had uncommitted changes: a working check, not shown as a proof until it is committed"));
+      }
+      if (result.state !== "match") process.exitCode = 1;
     });
 
   sensors

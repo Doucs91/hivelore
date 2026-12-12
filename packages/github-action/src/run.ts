@@ -265,6 +265,39 @@ const TYPE_ICON: Record<string, string> = {
   attempt: "🔁",
 };
 
+/** Directives that make GitHub Actions skip a whole push — kept in step with the CLI's commit-msg guard. */
+const CI_SKIP_DIRECTIVE = /\[skip ci\]|\[ci skip\]|\[no ci\]|\[skip actions\]|\[actions skip\]|\*\*\*NO_CI\*\*\*|skip-checks: *true/i;
+
+/** Anything but the corpus and prose: what CI exists to check. */
+function isCiRelevantPath(file: string): boolean {
+  const f = file.replace(/\\/g, "/");
+  if (f.startsWith(".ai/")) return false;
+  // Prose by extension only: scripts and examples under docs/ are often tested.
+  return !/\.(?:md|mdx|markdown|txt|rst|adoc)$/i.test(f);
+}
+
+export interface SkipCiCommit {
+  sha: string;
+  subject: string;
+}
+
+/**
+ * Commits of this PR whose message carries a CI-skip directive, when the PR also changes code.
+ * GitHub's default squash message lists every commit, so one bot commit `chore: hivelore sync
+ * [skip ci]` in a promotion PR makes the squash commit on the target branch skip CI — the release
+ * never runs and nothing reports it (field report #8 §1). No local hook sees a squash made on
+ * GitHub, so the PR is the last place this can be said before it happens.
+ */
+export function skipCiSquashRisk(
+  commits: Array<{ sha: string; message: string }>,
+  changedFiles: string[],
+): SkipCiCommit[] {
+  if (!changedFiles.some(isCiRelevantPath)) return [];
+  return commits
+    .filter((c) => CI_SKIP_DIRECTIVE.test(c.message.split("\n").filter((l) => !l.startsWith("#")).join("\n")))
+    .map((c) => ({ sha: c.sha.slice(0, 7), subject: (c.message.split("\n")[0] ?? "").slice(0, 120) }));
+}
+
 export function formatComment(
   header: string,
   fileMemories: Map<string, Memory[]>,
@@ -272,8 +305,27 @@ export function formatComment(
   changedFiles: string[],
   brokenAnchors: Memory[],
   ignoredPaths: string[] = [],
+  skipCiCommits: SkipCiCommit[] = [],
 ): string {
   const lines: string[] = [COMMENT_MARKER, header, ""];
+
+  // ── Squash-merge would skip CI ───────────────────────────────────────────
+  if (skipCiCommits.length > 0) {
+    lines.push(
+      `> ⚠️ **A squash-merge of this PR could skip CI on the target branch.** ` +
+      `${skipCiCommits.length === 1 ? "This commit carries" : "These commits carry"} a CI-skip directive, ` +
+      `and GitHub's default squash message lists every commit:`,
+    );
+    for (const c of skipCiCommits.slice(0, 5)) {
+      // The subject is untrusted text: inside a code span, links, images and @mentions stay inert.
+      lines.push(`> - \`${c.sha}\` \`${c.subject.replace(/`/g, "'").replace(/[\r\n]/g, " ")}\``);
+    }
+    lines.push(
+      `>\n> Before confirming the merge, check the final commit message: use a merge commit, or delete the ` +
+      `directive from the squash message (the repository's squash setting decides what GitHub pre-fills).\n`,
+    );
+    lines.push("---\n");
+  }
 
   const uniqueIds = new Set([...fileMemories.values()].flat().map((m) => m.id));
 
@@ -632,7 +684,47 @@ async function main(): Promise<void> {
       `(${actionRequired.length} action required)`,
     );
 
-    if (uniqueIds.size === 0 && brokenAnchors.length === 0 && !POST_IF_EMPTY) {
+    const [owner, repo] = GH_REPO.split("/") as [string, string];
+    const octokit = getOctokit(GH_TOKEN);
+
+    // A failure to list commits must not cost the memory comment: the warning is best-effort.
+    let skipCi: SkipCiCommit[] = [];
+    let skipCiChecked = false;
+    try {
+      const commits = await octokit.paginate(octokit.rest.pulls.listCommits, {
+        owner, repo, pull_number: PR_NUMBER, per_page: 100,
+      });
+      // Every file the PR touches — all pages, deletions and both sides of a rename — not the
+      // filtered first page the memory matching uses.
+      const files = await octokit.paginate(octokit.rest.pulls.listFiles, {
+        owner, repo, pull_number: PR_NUMBER, per_page: 100,
+      });
+      const touched = files.flatMap((f) => [f.filename, ...(f.previous_filename ? [f.previous_filename] : [])]);
+      skipCi = skipCiSquashRisk(
+        commits.map((c) => ({ sha: c.sha, message: c.commit.message })),
+        touched,
+      );
+      skipCiChecked = true;
+    } catch (err) {
+      console.log(`Hivelore: could not list PR commits for the skip-ci check (${String(err).slice(0, 200)})`);
+    }
+    if (skipCi.length > 0) {
+      console.log(
+        `::warning::Hivelore: ${skipCi.length} commit(s) in this PR carry a CI-skip directive — a squash-merge could skip CI on the target branch; check the final commit message.`,
+      );
+    }
+
+    if (uniqueIds.size === 0 && brokenAnchors.length === 0 && skipCi.length === 0 && !POST_IF_EMPTY) {
+      // A warning posted on an earlier run must not outlive its cause: refresh our comment when
+      // the commits were read and the risk is gone, even though a new one would not be posted.
+      const stale = skipCiChecked ? await findExistingComment(octokit, owner, repo, PR_NUMBER) : null;
+      if (stale) {
+        await octokit.rest.issues.updateComment({
+          owner, repo, comment_id: stale,
+          body: formatComment(COMMENT_HEADER, fileMemories, actionRequired, changedFiles, brokenAnchors, ignoredHere),
+        });
+        console.log("Hivelore: refreshed the existing comment (no remaining warning).");
+      }
       console.log("Hivelore: no memories found, skipping comment.");
       setOutput("memories_found", "0");
       setOutput("action_required_count", "0");
@@ -648,10 +740,8 @@ async function main(): Promise<void> {
       changedFiles,
       brokenAnchors,
       ignoredHere,
+      skipCi,
     );
-
-    const [owner, repo] = GH_REPO.split("/") as [string, string];
-    const octokit = getOctokit(GH_TOKEN);
 
     const existingId = await findExistingComment(octokit, owner, repo, PR_NUMBER);
 
