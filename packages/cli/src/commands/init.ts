@@ -113,10 +113,14 @@ on:
   push:
     branches: ${JSON.stringify(integrationBranches)}
   pull_request:
+  # Not skipped by a CI-skip directive (GitHub honours those on push and pull_request only), so the
+  # skip-ci guard below still runs when the PR's head commit carries one (field report #8 §1).
+  pull_request_target:
 permissions:
   contents: read
 jobs:
   memory-health:
+    if: github.event_name != 'pull_request_target'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -148,6 +152,37 @@ jobs:
       - name: unconfigured regression gate
         if: hashFiles('.ai/eval/baseline.json') == ''
         run: echo "Regression gate not configured; no quality result claimed." >> "$GITHUB_STEP_SUMMARY"
+  skip-ci-guard:
+    # Reads PR metadata through the API only: no checkout, no PR code runs with this token.
+    if: github.event_name == 'pull_request_target'
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: read
+    steps:
+      - name: warn when a squash-merge could inherit a CI-skip directive
+        env:
+          GH_TOKEN: \${{ github.token }}
+          REPO: \${{ github.repository }}
+          PR: \${{ github.event.pull_request.number }}
+        shell: bash
+        run: |
+          gh api --paginate "repos/$REPO/pulls/$PR/commits" --jq '.[] | [.sha, .commit.message] | @json' > "$RUNNER_TEMP/commits.jsonl"
+          gh api --paginate "repos/$REPO/pulls/$PR/files" --jq '.[] | [.filename, (.previous_filename // "")] | @json' > "$RUNNER_TEMP/files.jsonl"
+          node -e "
+          const fs = require('fs');
+          const rows = (f) => fs.readFileSync(f, 'utf8').split('\\n').filter(Boolean).map((l) => JSON.parse(l));
+          const re = /\\[(skip ci|ci skip|no ci|skip actions|actions skip)\\]|\\*\\*\\*NO_CI\\*\\*\\*|skip-checks: *true/i;
+          const dir = process.env.RUNNER_TEMP;
+          const code = rows(dir + '/files.jsonl').flat().filter(Boolean)
+            .some((f) => !f.startsWith('.ai/') && !/\\.(md|mdx|markdown|txt|rst|adoc)$/i.test(f));
+          const hits = rows(dir + '/commits.jsonl')
+            .filter(([, m]) => re.test(m.split('\\n').filter((l) => !l.startsWith('#')).join('\\n')))
+            .map(([sha]) => sha.slice(0, 7));
+          if (code && hits.length) {
+            console.log('::warning::' + hits.length + ' commit(s) carry a CI-skip directive (' + hits.join(', ') + '): a squash-merge could skip CI on the target branch. Check the final commit message, or use a merge commit.');
+            fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, 'A squash-merge of this PR could skip CI: commits ' + hits.join(', ') + ' carry a CI-skip directive.\\n');
+          }
+          "
   pr-memory-check:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
@@ -436,6 +471,11 @@ export function registerInit(program: Command): void {
             const candidate = `${ciPath}.candidate`;
             await writeFile(candidate, renderCiSyncWorkflow(detectIntegrationBranches(root)), "utf8");
             ui.warn(`Legacy CI can write commits. Review ${path.relative(root, candidate)} and replace the existing workflow; custom jobs were preserved.`);
+          } else if (/pr-memory-check:/.test(existingWorkflow) && !/skip-ci-guard:/.test(existingWorkflow)) {
+            // A managed workflow from before 0.68.4: offer the skip-ci guard without overwriting edits.
+            const candidate = `${ciPath}.candidate`;
+            await writeFile(candidate, renderCiSyncWorkflow(detectIntegrationBranches(root)), "utf8");
+            ui.info(`A newer workflow adds the squash skip-ci guard: review ${path.relative(root, candidate)} and replace the existing one.`);
           } else ui.info("CI workflow already exists — skipped");
         } else {
           await mkdir(workflowsDir, { recursive: true });

@@ -18,10 +18,12 @@ import {
   findProjectRoot,
   loadMemoriesFromDir,
   relateCiFailure,
+  renderReplayProof,
   renderWhyReport,
   resolveHaivePaths,
   type CiInfraCause,
 } from "@hivelore/core";
+import { loadReplayResult } from "../utils/replay.js";
 import { ui } from "../utils/ui.js";
 
 const exec = promisify(execFile);
@@ -145,7 +147,16 @@ export function registerWhy(program: Command): void {
       }
       if (related.length) {
         out.push("", "Seen before:");
-        for (const r of related) out.push(`  • ${r.rule}  (${r.type} ${r.id} · shared: ${r.shared.join(", ")})`);
+        const byId = new Map(memories.map((m) => [m.frontmatter.id, m]));
+        let head: string | undefined;
+        try { head = (await run("git", ["rev-parse", "HEAD"], root)).trim(); } catch { /* not a git repo */ }
+        for (const r of related) {
+          out.push(`  • ${r.rule}  (${r.type} ${r.id} · shared: ${r.shared.join(", ")})`);
+          // The incident's replayable proof, when the lesson has one: the next check to run.
+          const sensor = byId.get(r.id)?.frontmatter.sensor;
+          const proof = sensor ? renderReplayProof(r.id, sensor, await loadReplayResult(paths, r.id), head) : undefined;
+          if (proof) out.push(`      ${proof}`);
+        }
       }
       if (!signals.jobs.length && !infra.length) out.push("", "No error lines in the failed log — open the run for details.");
       console.log(out.join("\n"));

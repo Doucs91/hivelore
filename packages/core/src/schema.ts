@@ -116,6 +116,23 @@ export const SensorSchema = z.object({
    * catches the incident". Surfaced in the prevention receipt.
    */
   red_proven: z.boolean().optional(),
+  /**
+   * kind=shell|test only: the revision where the incident exists (full SHA), so the proof can be
+   * REPLAYED later (`hivelore sensors replay`) instead of surviving as a bare `red_proven: true`.
+   */
+  red_ref: z.string().optional(),
+  /** kind=shell|test only: the commit that fixed the incident (full SHA) — provenance for `why`. */
+  fix_ref: z.string().optional(),
+  /**
+   * kind=shell|test only: how a replay runs the command.
+   * - absent: inside a scratch worktree of the revision under test; exit 0 = pass (legacy oracles).
+   * - "tree": from the trusted checkout, with `HIVELORE_REPLAY_TREE` pointing at the revision under
+   *   test — so a scenario added WITH the fix can still judge the pre-fix code — and the verdict
+   *   written as JSON to `HIVELORE_REPLAY_RESULT` (no verdict file = execution_error).
+   */
+  replay_contract: z.enum(["tree"]).optional(),
+  /** kind=shell|test only: run by `hivelore sensors replay`, never by the commit gate (slow, or needs history). */
+  replay_only: z.boolean().optional(),
   /** `warn` surfaces in review; `block` can hard-block the commit (only when the gate opts in). */
   severity: z.enum(["warn", "block"]).default("warn"),
   /** True when Hivelore generated this sensor automatically (vs. hand-authored). */

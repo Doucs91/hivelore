@@ -4,6 +4,100 @@ All notable changes to Hivelore are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) loosely and the
 project follows semantic versioning once it ships its first stable release.
 
+## [0.69.1] — A function that did not exist yet is not an incident
+
+- **`sensors replay` and `--red-ref` no longer accept a missing name as a proof.** With an exit-code
+  oracle, a revision that simply lacked the guarded function failed with `TypeError: b is not a
+  function`, and 0.69.0 called that `match`. The error text cannot tell a feature that was not written
+  yet from a real bug, so the RED side now answers `execution_error` ("cause of the failure not
+  established"), and arming answers `red-unrunnable`. It covers JavaScript, Python, Ruby, Go, Java and
+  Rust wording. The complete output is read, because a stack trace pushes the line out of its tail.
+- A failed assertion in the same output does not rescue the proof: it may come from another test, or from
+  the missing name itself (`expect(() => f()).not.toThrow()`). When that error *is* the symptom, a
+  `replay_contract: tree` scenario can confirm it.
+- The GREEN side and the commit gate are unchanged: a failing oracle there is still a failure.
+- Existing proofs are not rewritten. `hivelore sensors replay <id>` re-checks one.
+
+Found while measuring 30 real fixes for 0.70: 5 of them failed on the old code only for this reason.
+
+## [0.69.0] — Incident proofs anyone can replay
+
+The pilot of field reports #8, #9 and #11 showed the method that matters: replay a real incident,
+see it fail before the fix and pass after. Until now that proof was a bare `red_proven: true`, checked
+once at arming time and impossible to re-run. Designed with Codex in AgentHub.
+
+- **`hivelore sensors replay <id>`** runs a shell/test oracle on the incident revision (`red_ref`, it
+  must fail) and on `--green` (HEAD by default, it must pass), each in a scratch worktree. Four
+  outcomes, kept distinct:
+  - `match`: the proof holds;
+  - `mismatch`: the oracle ran and saw something else;
+  - `unavailable`: the revision or a precondition is missing;
+  - `execution_error`: the runner broke. A silent runner is never read as a pass.
+
+  The exit code is 0 only on a match, and the last result is kept in the runtime directory.
+  - Execution errors also cover a verdict that is not a JSON object, a runner that crashes after
+    writing its verdict, and a harness error on either side (found in review by Codex).
+  - A replay runs repo-authored commands, so it requires `enforcement.runCommandSensors: true` or
+    `--commands`. Without either, it prints the command to allow it.
+- **Proofs keep their revisions.** `sensors propose --red-ref` and `propose_sensor` now store
+  `red_ref`, and `--fix-ref` / `fix_ref` store the fixing commit, both as full SHAs.
+- **A scenario written with the fix can judge the code from before it.**
+  - With `replay_contract: tree`, the runner runs from the trusted checkout. `HIVELORE_REPLAY_TREE`
+    points at the revision under test, and the verdict is written as JSON to `HIVELORE_REPLAY_RESULT`.
+  - The result records the checkout the runner ran from. If that checkout had uncommitted changes
+    outside `.ai/`, or in the memory that supplies the command, the run is shown as a working check,
+    never as "Proven".
+  - Oracles that existed before this release keep the exit-code contract.
+  - `replay_only: true` keeps a slow replay out of the commit gate. Adding it to an existing sensor is
+    a reviewed weakening (`gate-removed`).
+- **`why` and `ci why` show the proof**, e.g. "Proven: fails at 342a7c2, passes at HEAD, fixed in
+  b678d9a — rerun: hivelore sensors replay <id>". A sensor that is not replayed here shows its
+  recorded revision. An old `red_proven` without a revision shows as a historical proof.
+- **This repository replays its own incidents.**
+  - `scripts/replay/` holds runners for #8 (doctor flags the legacy `[skip ci]` sync job), #9 (the
+    edit hook delivers the doc warning) and #11 (finish leaves the developer's pre-existing work alone
+    after a squash).
+  - Each runner fails on v0.65.0 and passes on HEAD. Each one checks a control and states its blind
+    spot in `cannot_detect`.
+  - A runner tests the published package when the revision is exactly a release tag. Otherwise it
+    builds the CLI from that revision's own worktree, never from the checkout's possibly stale
+    `dist`. If neither is possible, it answers `unavailable`. Each case recognises the symptom and the
+    fix exactly. Any other observed behaviour is a `mismatch`, never evidence for either side.
+
+## [0.68.4] — What replaying three real incidents found
+
+A pilot replayed the incidents behind field reports #8, #9 and #11 on 0.65.0 and 0.68.3, red before
+the fix and green after. The three fixes held; the replays found what the unit tests did not.
+Reviewed by Codex before release.
+
+- **`[skip ci]` guard works in every repository (#8 §1).** The commit-msg guard counted only
+  Hivelore's own `packages/*/src/` as code, so `[skip ci]` next to `src/main/java/…` passed silently
+  in user repositories. It now counts everything except `.ai/` and prose files (`*.md`, `*.txt`…),
+  including deletions and both sides of a rename, and recognises `[actions skip]`.
+- **A warning before a squash skips CI (#8 §1).** A squash-merge made on GitHub runs no local hook.
+  - The PR comment opens with a warning, and the workflow emits a `::warning::`, when a PR that
+    changes code contains a commit carrying a CI-skip directive. GitHub's default squash message
+    lists every commit. The warning is phrased as a risk: the repository's squash setting and the
+    final edited message decide.
+  - The comment reads every page of the PR's files, deletions and renames included, and is refreshed
+    once the risk is gone.
+  - GitHub also skips `pull_request` workflows when the PR's *head* commit carries the directive. The
+    generated `hivelore-sync.yml` therefore gains a `skip-ci-guard` job on `pull_request_target`, which
+    is not skipped. It reads PR metadata through the API only: no checkout, no PR code, `pull-requests:
+    read`. In a repository whose managed workflow predates it, `hivelore init --with-ci` writes
+    `hivelore-sync.yml.candidate` to review instead of overwriting the existing file.
+- **Briefings use the keys the task names (#9 §1).**
+  - `get_briefing` and `hivelore briefing` pass the task's backticked and compound tokens
+    (`worker-src`, `spring.jpa.open-in-view`) to doc caveats.
+  - A briefing asked while planning "add worker-src" now delivers the doc warning that only the edit
+    hook gave before.
+  - A task that names no key keeps the quiet default.
+- **Approval asks for the blind spot (#9 §1).** `memory approve` on a decision or gotcha without
+  `cannot_detect` prints the command to record what its evidence could not see.
+- **Tests report a silent CLI as an execution failure (#11).** The finish tests parsed stdout in
+  their `catch`, so "the CLI wrote nothing" surfaced as `Unexpected end of JSON input`. They now
+  report the exit code and stderr.
+
 ## [0.68.3] — `propose_sensor` no longer freezes on a runaway regex
 
 - **Security: caller-supplied regexes are time-bounded (ReDoS, CWE-1333).** `propose_sensor`, the

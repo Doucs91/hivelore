@@ -29,6 +29,7 @@ import {
   trackReads,
   writeBriefingMarker,
   findDocCaveats,
+  taskDocKeys,
   loadDocFiles,
   renderDocCaveat,
   type DocCaveatsResult,
@@ -285,7 +286,11 @@ export function registerBriefing(program: Command): void {
       if (filePaths.length > 0 || docSymbols.length > 0) {
         const cfg = await loadConfig(paths).catch(() => null);
         if (cfg?.docCaveats !== false) {
-          try { docCaveats = findDocCaveats(loadDocFiles(root), { files: filePaths, symbols: docSymbols }); } catch { /* bonus only */ }
+          try {
+            docCaveats = findDocCaveats(loadDocFiles(root), {
+              files: filePaths, symbols: docSymbols, keys: taskDocKeys(opts.task),
+            });
+          } catch { /* bonus only */ }
         }
       }
       const printDocCaveats = (): void => {

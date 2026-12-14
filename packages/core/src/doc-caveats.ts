@@ -355,6 +355,22 @@ export function distinctiveEditTokens(text: string, max = 16): string[] {
   return out;
 }
 
+/**
+ * The config keys a task names ("add `worker-src` to the CSP"): backticked spans plus compound
+ * tokens. A briefing asked before the edit must find the doc warning the edit hook would find
+ * after it — the pilot replay of field report #9 surfaced it only at edit time.
+ */
+export function taskDocKeys(task: string | undefined, max = 8): string[] {
+  if (!task) return [];
+  const spans = [...task.matchAll(/`([^`\n]{4,60})`/g)].map((m) => m[1]!.trim());
+  const keys: string[] = [];
+  for (const key of [...spans, ...distinctiveEditTokens(task, max)]) {
+    if (!keys.includes(key)) keys.push(key);
+    if (keys.length >= max) break;
+  }
+  return keys;
+}
+
 export const DOC_CORPUS_LIMITS = {
   maxFiles: 400,
   maxBytesPerFile: 256 * 1024,

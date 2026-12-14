@@ -16,6 +16,7 @@ import { loadMemoriesFromDir } from "./loader.js";
 import { resolveHaivePaths } from "./paths.js";
 import { memoryRuleLine } from "./rule-line.js";
 import { sensorAppliesToPath } from "./sensors.js";
+import { renderReplayProof, replayResultFile, type ReplayResult } from "./replay.js";
 import { globToRegExp, isGlobPath } from "./relevance.js";
 import { isRetiredMemory } from "./memory-lifecycle.js";
 import type { Memory } from "./types.js";
@@ -37,6 +38,9 @@ export interface WhyInput {
   blame?: WhyCommit;
   /** Recent commits touching the file, newest first. */
   history?: WhyCommit[];
+  /** Last `sensors replay` result per memory id, and the checkout's HEAD, to state incident proofs. */
+  replays?: Record<string, ReplayResult>;
+  headSha?: string;
 }
 
 export interface WhyMemory {
@@ -56,6 +60,8 @@ export interface WhySensor {
   message: string;
   /** regex only: does the requested line contain what the sensor looks for? */
   line_matches?: boolean;
+  /** shell/test only: what proves the oracle reproduces its incident, and how to re-check it. */
+  proof?: string;
 }
 
 export interface WhyReport {
@@ -109,7 +115,12 @@ export function buildWhyReport(input: WhyInput): WhyReport {
         if (sensor.kind === "regex" && sensor.pattern && lineText) {
           try { lineMatches = new RegExp(sensor.pattern, (sensor.flags ?? "").replace(/[gy]/g, "")).test(lineText); } catch { /* invalid */ }
         }
-        sensors.push({ id: fm.id, kind: sensor.kind, severity: sensor.severity, message: sensor.message, ...(lineMatches !== undefined ? { line_matches: lineMatches } : {}) });
+        const proof = renderReplayProof(fm.id, sensor, input.replays?.[fm.id], input.headSha);
+        sensors.push({
+          id: fm.id, kind: sensor.kind, severity: sensor.severity, message: sensor.message,
+          ...(lineMatches !== undefined ? { line_matches: lineMatches } : {}),
+          ...(proof ? { proof } : {}),
+        });
       }
     }
     let match: WhyMemory["match"] | null = null;
@@ -166,6 +177,7 @@ export function renderWhyReport(report: WhyReport): string {
     lines.push("", "Guarded by:");
     for (const s of report.sensors) {
       lines.push(`  • [${s.kind}/${s.severity}] ${s.message}  (${s.id})${s.line_matches ? "  ← this line matches" : ""}`);
+      if (s.proof) lines.push(`      ${s.proof}`);
     }
   }
   if (report.memories.length) {
@@ -232,6 +244,17 @@ export async function collectWhyReport(root: string, target: string): Promise<Wh
   const memories = existsSync(paths.memoriesDir) ? (await loadMemoriesFromDir(paths.memoriesDir)).map((l) => l.memory) : [];
   let docs: ReturnType<typeof loadDocFiles> = [];
   try { docs = loadDocFiles(root); } catch { /* docs are a bonus */ }
-  return buildWhyReport({ file, ...(line ? { line } : {}), ...(lineText ? { lineText } : {}), memories, docs, ...(blame ? { blame } : {}), history });
+  const replays: Record<string, ReplayResult> = {};
+  for (const m of memories) {
+    const s = m.frontmatter.sensor;
+    if (!s || (s.kind !== "shell" && s.kind !== "test")) continue;
+    try { replays[m.frontmatter.id] = JSON.parse(await readFile(replayResultFile(paths.runtimeDir, m.frontmatter.id), "utf8")) as ReplayResult; } catch { /* never replayed here */ }
+  }
+  let headSha: string | undefined;
+  try { headSha = (await run("git", ["rev-parse", "HEAD"], root)).trim() || undefined; } catch { /* not a git repo */ }
+  return buildWhyReport({
+    file, ...(line ? { line } : {}), ...(lineText ? { lineText } : {}), memories, docs,
+    ...(blame ? { blame } : {}), history, replays, ...(headSha ? { headSha } : {}),
+  });
 }
 

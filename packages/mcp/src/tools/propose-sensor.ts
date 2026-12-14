@@ -21,6 +21,8 @@ import {
   extractTestFilePathsFromCommand,
   hasPendingTestMarker,
   isHarnessErrorOutput,
+  UNESTABLISHED_RED,
+  unestablishedRedLine,
   explainSensorRejection,
   judgeProposedSensor,
   loadMemoriesFromDir,
@@ -116,6 +118,10 @@ export const ProposeSensorInputSchema = {
       "there (RED) in addition to passing on the current tree (GREEN). On success the sensor records " +
       "red_proven: true — 'the test demonstrably catches the incident', shown in the prevention receipt.",
     ),
+  fix_ref: z
+    .string()
+    .optional()
+    .describe("kind=shell|test: the commit that fixed the incident. Recorded (full SHA) so `why` can name it next to the proof."),
   flags: z.string().optional().describe("Optional regex flags (e.g. 'i' for case-insensitive)."),
   require_present: z
     .boolean()
@@ -225,7 +231,7 @@ function runCommandForValidation(
   command: string,
   root: string,
   timeoutMs = 120_000,
-): { status: "passed" | "failed" | "unrunnable"; detail: string } {
+): { status: "passed" | "failed" | "unrunnable"; detail: string; output?: string } {
   try {
     execFileSync("bash", ["-c", command], {
       cwd: root,
@@ -238,12 +244,24 @@ function runCommandForValidation(
     return { status: "passed", detail: "exit 0" };
   } catch (err) {
     const e = err as NodeJS.ErrnoException & { status?: number; killed?: boolean; stdout?: Buffer; stderr?: Buffer };
-    const out = `${e.stdout?.toString() ?? ""}\n${e.stderr?.toString() ?? ""}`.split("\n").filter(Boolean).slice(-8).join("\n");
+    const output = `${e.stdout?.toString() ?? ""}\n${e.stderr?.toString() ?? ""}`;
+    const out = output.split("\n").filter(Boolean).slice(-8).join("\n");
     if (e.killed) return { status: "unrunnable", detail: `timed out after ${timeoutMs}ms` };
     if (e.status === 127 || e.status === 126 || e.code === "ENOENT") {
       return { status: "unrunnable", detail: e.status === 126 ? "command found but not executable" : "command not found" };
     }
-    return { status: "failed", detail: out || `exit ${e.status ?? "?"}` };
+    return { status: "failed", detail: out || `exit ${e.status ?? "?"}`, output };
+  }
+}
+
+/** Full SHA of a ref (falls back to the ref as given when git cannot resolve it). */
+function fullSha(root: string, ref: string): string {
+  try {
+    return execFileSync("git", ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`], {
+      cwd: root, stdio: ["ignore", "pipe", "ignore"], timeout: 10_000,
+    }).toString().trim() || ref;
+  } catch {
+    return ref;
   }
 }
 
@@ -289,6 +307,8 @@ function proveRedOnIncident(
           detail: `the oracle errored before reaching its assertion on the incident state, so it proves nothing there — ${run.detail}`,
         };
       }
+      const missing = unestablishedRedLine(run.output ?? run.detail);
+      if (missing) return { proven: false, reason: "red-unrunnable", detail: `${UNESTABLISHED_RED} — ${missing}` };
       return { proven: true, detail: run.detail };
     }
     if (run.status === "passed") {
@@ -751,6 +771,9 @@ export async function proposeSensor(
       message: input.message?.trim() || deriveMessage(found.memory.body, input.command!.trim(), undefined),
       ...(input.incident?.trim() ? { incident: input.incident.trim() } : {}),
       ...(redProven ? { red_proven: true } : {}),
+      // Keep the revision, not just the verdict, so `hivelore sensors replay` can re-check it later.
+      ...(redProven && input.red_ref ? { red_ref: fullSha(ctx.paths.root, input.red_ref.trim()) } : {}),
+      ...(input.fix_ref?.trim() ? { fix_ref: fullSha(ctx.paths.root, input.fix_ref.trim()) } : {}),
       severity: input.severity,
       autogen: false,
       last_fired: null,

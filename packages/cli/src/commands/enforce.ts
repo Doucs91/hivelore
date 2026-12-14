@@ -2928,8 +2928,20 @@ function isShippablePath(file: string): boolean {
     VERSION_FILES.includes(file as (typeof VERSION_FILES)[number]);
 }
 
+/**
+ * What a CI-skip directive must not ride along with, in ANY repository: every staged file except the
+ * corpus (`.ai/`) and prose. `isShippablePath` lists Hivelore's own packages and is right for this
+ * repo's release chain, but used here it let `[skip ci]` + `src/main/java/…` through in every user
+ * repository (pilot replay of field report #8, 2026-12-11).
+ */
+function isCiRelevantPath(file: string): boolean {
+  if (file.startsWith(".ai/")) return false;
+  // Prose by extension only: scripts and examples under docs/ are often tested.
+  return !/\.(?:md|mdx|markdown|txt|rst|adoc)$/i.test(file);
+}
+
 /** Directives that make GitHub Actions skip a whole push (matched on the cleaned message). */
-const CI_SKIP_DIRECTIVE = /\[skip ci\]|\[ci skip\]|\[no ci\]|\[skip actions\]|\*\*\*NO_CI\*\*\*|skip-checks: *true/i;
+const CI_SKIP_DIRECTIVE = /\[skip ci\]|\[ci skip\]|\[no ci\]|\[skip actions\]|\[actions skip\]|\*\*\*NO_CI\*\*\*|skip-checks: *true/i;
 
 /**
  * commit-msg prevention for the skip-ci footgun: GitHub scans the ENTIRE commit message
@@ -2985,17 +2997,18 @@ async function checkCommitMessageSkipCi(
     .join("\n");
   if (!CI_SKIP_DIRECTIVE.test(cleaned)) return { block: false, message: "" };
 
-  const staged = (await runCommand("git", ["diff", "--cached", "--name-only"], root).catch(() => ""))
+  const staged = (await runCommand("git", ["diff", "--cached", "--name-only", "--no-renames"], root).catch(() => ""))
     .split("\n")
     .map((s) => s.trim())
     .filter(Boolean);
-  const shippable = staged.filter(isShippablePath);
+  const shippable = staged.filter(isCiRelevantPath);
   if (shippable.length === 0) return { block: false, message: "" };
 
   return {
     block: true,
     message:
-      "This commit message contains a CI-skip directive ([skip ci] / [ci skip] / [no ci]) but the commit changes shippable code:\n" +
+      "This commit message contains a CI-skip directive ([skip ci] / [ci skip] / [no ci]) but the commit changes more than\n" +
+      "the corpus (.ai/) and prose (*.md, *.txt…):\n" +
       shippable.slice(0, 6).map((f) => `  - ${f}`).join("\n") +
       (shippable.length > 6 ? `\n  …and ${shippable.length - 6} more` : "") +
       "\nGitHub scans the whole commit message and would skip CI for the ENTIRE push — your code would land untested.\n" +
@@ -3134,7 +3147,7 @@ async function verifyGithubActionsForHead(
     // Pinpoint the most common cause: GitHub scans the WHOLE HEAD commit message (subject AND
     // body) for a CI-skip directive and then skips the entire push — even when it carries code.
     const headMsg = (await runCommand("git", ["log", "-1", "--pretty=%B"], root).catch(() => "")).trim();
-    if (/\[skip ci\]|\[ci skip\]|\[no ci\]|\*\*\*NO_CI\*\*\*|skip-checks: *true/i.test(headMsg)) {
+    if (CI_SKIP_DIRECTIVE.test(headMsg)) {
       return [{
         severity: "error",
         code: "github-actions-skipped-by-message",

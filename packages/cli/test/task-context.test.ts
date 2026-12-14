@@ -12,13 +12,36 @@ import { exactRenames, repairRenamedAnchors } from "../src/utils/rename-anchors.
 
 let root: string;
 const cli = fileURLToPath(new URL("../dist/index.js", import.meta.url));
-async function finish(mode: string, sessionId: string) {
+/**
+ * Run the CLI and parse its JSON report — whatever the exit code, since a blocking finish exits
+ * non-zero on purpose. Missing or unparsable output is reported as an execution failure with the
+ * exit code and stderr: a bare JSON.parse in the catch turned "the CLI wrote nothing" into
+ * "Unexpected end of JSON input" (pilot replay of #11, 2026-12-11).
+ */
+async function runCliJson(args: string[], env?: NodeJS.ProcessEnv) {
+  let stdout = "";
+  let stderr = "";
+  let code: unknown = 0;
   try {
-    const result = await promisify(execFile)(process.execPath, [cli, "enforce", "finish", "--mode", mode, "--session-id", sessionId, "--json", "--dir", root]);
-    return JSON.parse(result.stdout);
+    ({ stdout, stderr } = await promisify(execFile)(process.execPath, [cli, ...args], env ? { env } : {}));
   } catch (error) {
-    return JSON.parse((error as { stdout: string }).stdout);
+    const e = error as { stdout?: string; stderr?: string; code?: unknown };
+    stdout = e.stdout ?? "";
+    stderr = e.stderr ?? "";
+    code = e.code;
   }
+  try {
+    return JSON.parse(stdout);
+  } catch {
+    throw new Error(
+      `hivelore ${args.slice(0, 2).join(" ")} produced no JSON report (exit ${String(code)}, ${stdout.length} bytes on stdout)\n` +
+      `stderr: ${stderr.slice(0, 2000) || "(empty)"}\nstdout: ${stdout.slice(0, 500) || "(empty)"}`,
+    );
+  }
+}
+
+async function finish(mode: string, sessionId: string) {
+  return runCliJson(["enforce", "finish", "--mode", mode, "--session-id", sessionId, "--json", "--dir", root]);
 }
 beforeEach(async () => {
   root = await mkdtemp(path.join(tmpdir(), "hivelore-task-"));
@@ -157,9 +180,8 @@ describe("task attribution and passive file context", () => {
     await gitText(root, ["checkout", "main"]);
     await gitText(root, ["merge", "--squash", "feature"]); await gitText(root, ["commit", "-m", "squash feature"]);
     // The agent runs finish from its shell: no --session-id, only CLAUDE_CODE_SESSION_ID.
-    const result = await promisify(execFile)(process.execPath, [cli, "enforce", "finish", "--mode", "commit", "--json", "--dir", root],
-      { env: { ...process.env, CLAUDE_CODE_SESSION_ID: "claude-uuid-1" } })
-      .then((r) => JSON.parse(r.stdout)).catch((e: { stdout: string }) => JSON.parse(e.stdout));
+    const result = await runCliJson(["enforce", "finish", "--mode", "commit", "--json", "--dir", root],
+      { ...process.env, CLAUDE_CODE_SESSION_ID: "claude-uuid-1" });
     expect(result.should_block, JSON.stringify(result.findings)).toBe(false);
     expect(result.findings.some((f: { code: string }) => f.code === "task-preexisting-changes")).toBe(true);
     expect(await readFile(path.join(root, "source with spaces.ts"), "utf8")).toBe("developer wip\n");

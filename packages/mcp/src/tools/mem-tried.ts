@@ -154,6 +154,7 @@ export async function memTried(
         message: input.sensor.message,
         incident: input.sensor.incident,
         red_ref: input.sensor.red_ref,
+        fix_ref: undefined,
         bad_example: input.sensor.bad_example,
         flags: undefined,
         paths: [],

@@ -1240,6 +1240,41 @@ describe("Hivelore CLI integration", () => {
       const aiOnly = await runAllowFailure(repo, ["enforce", "commit-msg", msgFile, "--dir", repo]);
       expect(aiOnly.code).toBe(0);
 
+      // Any repository's code counts, not only Hivelore's own packages (pilot replay of #8):
+      // a squash message inheriting "chore: hivelore sync [skip ci]" next to Java code → blocked.
+      await exec("git", ["reset"], { cwd: repo });
+      await mkdir(path.join(repo, "src/main/java"), { recursive: true });
+      await writeFile(path.join(repo, "src/main/java/A.java"), "class A {}\n", "utf8");
+      await exec("git", ["add", "src/main/java/A.java"], { cwd: repo });
+      await writeFile(msgFile, "Promote develop to main (#42)\n\n* fix: a\n\n* chore: hivelore sync [skip ci]\n", "utf8");
+      const javaCode = await runAllowFailure(repo, ["enforce", "commit-msg", msgFile, "--dir", repo]);
+      expect(javaCode.code).toBe(1);
+
+      // Prose only (docs/, *.md) with the directive stays allowed.
+      await exec("git", ["reset"], { cwd: repo });
+      await mkdir(path.join(repo, "docs"), { recursive: true });
+      await writeFile(path.join(repo, "docs/guide.md"), "guide\n", "utf8");
+      await exec("git", ["add", "docs/guide.md"], { cwd: repo });
+      await writeFile(msgFile, "docs: guide [skip ci]\n", "utf8");
+      const proseOnly = await runAllowFailure(repo, ["enforce", "commit-msg", msgFile, "--dir", repo]);
+      expect(proseOnly.code).toBe(0);
+
+      // A script under docs/ is code (examples are often tested), not prose.
+      await writeFile(path.join(repo, "docs/example.sh"), "echo hi\n", "utf8");
+      await exec("git", ["add", "docs/example.sh"], { cwd: repo });
+      const docsScript = await runAllowFailure(repo, ["enforce", "commit-msg", msgFile, "--dir", repo]);
+      expect(docsScript.code).toBe(1);
+      await exec("git", ["reset"], { cwd: repo });
+
+      // A deletion and a rename out of the code count too (both sides of the rename are read).
+      await exec("git", ["add", "src/main/java/A.java", "docs/guide.md"], { cwd: repo });
+      await exec("git", ["commit", "-m", "base", "--no-verify"], { cwd: repo });
+      await exec("git", ["mv", "src/main/java/A.java", "docs/A.md"], { cwd: repo });
+      await writeFile(msgFile, "chore: move [skip ci]\n", "utf8");
+      const renamed = await runAllowFailure(repo, ["enforce", "commit-msg", msgFile, "--dir", repo]);
+      expect(renamed.code).toBe(1);
+      await exec("git", ["reset", "--hard"], { cwd: repo });
+
       // A `#` comment line mentioning the directive must NOT block (git strips comments).
       await exec("git", ["add", "package.json"], { cwd: repo });
       await writeFile(msgFile, "feat: code\n\n# note: avoid [skip ci] here\n", "utf8");
