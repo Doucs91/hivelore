@@ -227,6 +227,7 @@ export {
   type PreCommitCheckOutput,
 } from "./tools/precommit-check.js";
 export { readPresumedCorrectTargets } from "./tools/propose-sensor.js";
+export { createRegexBudget, regexTimeoutGuidance, sensorInputLimitViolation } from "./regex-budget.js";
 export {
   astEngineAvailable,
   astLangForPath,

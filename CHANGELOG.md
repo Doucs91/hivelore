@@ -4,6 +4,24 @@ All notable changes to Hivelore are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) loosely and the
 project follows semantic versioning once it ships its first stable release.
 
+## [0.68.3] — `propose_sensor` no longer freezes on a runaway regex
+
+- **Security: caller-supplied regexes are time-bounded (ReDoS, CWE-1333).** `propose_sensor`, the
+  one-shot sensor of `mem_tried` and `hivelore sensors propose` ran the caller's `pattern` and `absent`
+  synchronously against the caller's `bad_example`, the lesson body and the anchored files. A
+  catastrophic-backtracking pattern such as `^(a+)+$` blocked the MCP server's event loop, so every
+  other tool call waited behind it. Every check now runs inside one 2-second budget enforced by V8's
+  execution watchdog (the `node:vm` timeout), which, unlike a timer, can interrupt a running RegExp. A
+  pattern that overruns it is refused with `reason: "regex-timeout"` and nothing is written. The AST
+  scanner's `absent` text fallback is bounded the same way (250 ms, then the substring test).
+- **Limits on sensor input.** `pattern` and `absent` are capped at 1,000 characters, `bad_example` at
+  20,000, and `flags` must be JavaScript regex flags. Oversized input is refused with
+  `reason: "input-too-large"` before any regex runs.
+- **`SECURITY.md`** explains how to report a vulnerability privately and states the threat model: the
+  MCP server speaks stdio only, and its caller is the agent client the developer launched.
+
+Reported by Tongzhao Liu.
+
 ## [0.68.2] — Fixes from an end-to-end campaign in fresh repositories
 
 The published 0.68.1 was run, as a user would, in three new repositories (a TypeScript service with a
