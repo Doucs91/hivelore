@@ -866,7 +866,16 @@ async function buildFinishReport(dir: string | undefined, opts: FinishOptions = 
 
   const tag = `v${version}`;
   const localTagAtHead = await tagPointsAtHead(root, tag);
-  if (!localTagAtHead) {
+  // A PR merged with a merge commit (or a docs commit after the release) leaves the tag on an
+  // ancestor. Moving it would be wrong — it is published — so accept it when it covers HEAD's code.
+  const coveringTag = localTagAtHead ? null : await tagCoversHead(root, tag);
+  if (coveringTag) {
+    findings.push({
+      severity: "ok",
+      code: "release-tag-covers-head",
+      message: `Tag ${tag} (${coveringTag}) is an ancestor of HEAD, and only release-neutral files (.ai/, docs/, root Markdown) changed since it.`,
+    });
+  } else if (!localTagAtHead) {
     findings.push({
       severity: releaseSeverity,
       code: "release-tag-missing",
@@ -3067,6 +3076,29 @@ const compareSemver = compareVersions;
 async function tagPointsAtHead(root: string, tag: string): Promise<boolean> {
   const tags = await runCommand("git", ["tag", "--points-at", "HEAD"], root).catch(() => "");
   return tags.split("\n").map((line) => line.trim()).includes(tag);
+}
+
+/**
+ * The tag's short SHA when it is an ancestor of HEAD and every path that differs between them is
+ * release-neutral; null otherwise. For releases whose tag sits below a merge commit.
+ *
+ * Deliberately an allowlist, not `isShippablePath`: that filter knows sources, but a build config,
+ * the lockfile or a renamed-away source also change what would be published. `--no-renames` lists
+ * both sides of a rename and `-z` keeps non-ASCII paths unquoted.
+ */
+async function tagCoversHead(root: string, tag: string): Promise<string | null> {
+  const sha = (await runCommand("git", ["rev-parse", "--verify", "--quiet", "--short", `refs/tags/${tag}^{commit}`], root).catch(() => "")).trim();
+  if (!sha) return null;
+  const isAncestor = await runCommand("git", ["merge-base", "--is-ancestor", sha, "HEAD"], root).then(() => true, () => false);
+  if (!isAncestor) return null;
+  const diff = await runCommand("git", ["diff", "--name-only", "--no-renames", "-z", sha, "HEAD"], root).catch(() => null);
+  if (diff === null) return null;
+  return diff.split("\0").filter(Boolean).every(isReleaseNeutralPath) ? sha : null;
+}
+
+/** Paths that never reach a published package: the knowledge layer, docs, root-level prose. */
+function isReleaseNeutralPath(file: string): boolean {
+  return file.startsWith(".ai/") || file.startsWith("docs/") || (!file.includes("/") && /\.md$/i.test(file));
 }
 
 async function remoteTagExists(root: string, tag: string): Promise<boolean | null> {

@@ -4,6 +4,17 @@ All notable changes to Hivelore are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) loosely and the
 project follows semantic versioning once it ships its first stable release.
 
+## [0.69.2] — A merged release no longer fails `finish`
+
+- **`enforce finish` accepts a release tag below a merge commit.** When a release is tagged on a PR
+  branch and the PR is merged with a merge commit, `main` ends on a commit that carries no tag. `finish`
+  required the tag at `HEAD`, so it failed on `main` right after every such merge, although the published
+  tag already held all of `HEAD`'s code. The only way out it offered was to move a published tag. It now
+  passes with `release-tag-covers-head` when the tag is an ancestor of `HEAD` and everything that
+  changed since is release-neutral: `.ai/`, `docs/`, or Markdown at the root. That is an allowlist on
+  purpose, because a build config, the lockfile or a source file renamed away also change what would be
+  published (found in Codex's review). Anything else after the tag still fails `release-tag-missing`.
+
 ## [0.69.1] — A function that did not exist yet is not an incident
 
 - **`sensors replay` and `--red-ref` no longer accept a missing name as a proof.** With an exit-code
