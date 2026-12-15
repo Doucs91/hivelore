@@ -101,6 +101,7 @@ describe("hivelore sensors replay", () => {
     const why = await cli(repo, ["why", "src/calc.js"]);
     expect(why.stdout).toContain(`Replayed ${out.at.slice(0, 10)}: the scenario reports the faulty behaviour at ${redSha.slice(0, 7)} and the expected one at HEAD, fix commit ${fixSha.slice(0, 7)}`);
     expect(why.stdout).toContain("incident declared, not independently confirmed: calc #1");
+    expect(why.stdout).toContain(`Scope: tracked files outside .ai/ unchanged since checkout ${armedSha.slice(0, 7)}; ignored, generated and external inputs not checked`);
     expect(why.stdout).toContain(`rerun: hivelore sensors replay ${id}`);
     expect(why.stdout).not.toContain("Proven");
     expect(out.oracle.hash).toMatch(/^[0-9a-f]{64}$/);
@@ -111,6 +112,21 @@ describe("hivelore sensors replay", () => {
     const stale = (await cli(repo, ["why", "src/calc.js"])).stdout;
     expect(stale).toContain(`ran from checkout ${armedSha.slice(0, 7)}; files outside .ai/ changed since, so whether it still holds is unknown`);
     expect(stale).not.toContain("Replayed ");
+  });
+
+  it("a branch used as red_ref that moves makes the stored replay history (Codex review of 20ebd44)", async () => {
+    await git(repo, ["branch", "incident", redSha]);
+    const id = await writeMemory("calc-branch", {
+      command: "node -e \"process.exit(require('./src/calc.js')() === 2 ? 0 : 1)\"", red_ref: "incident",
+    });
+    expect(JSON.parse((await cli(repo, ["sensors", "replay", id, "--commands", "--json"])).stdout).state).toBe("match");
+    expect((await cli(repo, ["why", "src/calc.js"])).stdout).toContain("Replayed ");
+    await git(repo, ["branch", "-f", "incident", fixSha]);
+    const moved = (await cli(repo, ["why", "src/calc.js"])).stdout;
+    expect(moved).toContain(`tested another red revision (${redSha.slice(0, 7)}) than the configured one (${fixSha.slice(0, 7)})`);
+    expect(moved).not.toContain("Replayed ");
+    await git(repo, ["branch", "-D", "incident"]);
+    expect((await cli(repo, ["why", "src/calc.js"])).stdout).toContain("does not resolve here, so it is history only");
   });
 
   it("an exploratory --red never replaces the configured replay (Codex review)", async () => {

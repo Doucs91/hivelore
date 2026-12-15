@@ -17,7 +17,7 @@ import { resolveHaivePaths } from "./paths.js";
 import { memoryRuleLine } from "./rule-line.js";
 import { sensorAppliesToPath } from "./sensors.js";
 import { renderReplayProof, replayResultFile, type ReplayResult } from "./replay.js";
-import { oracleFingerprint, replayCheckoutUnchanged } from "./oracle-fingerprint.js";
+import { oracleFingerprint, replayCheckoutUnchanged, resolveRedRef } from "./oracle-fingerprint.js";
 import { globToRegExp, isGlobPath } from "./relevance.js";
 import { isRetiredMemory } from "./memory-lifecycle.js";
 import type { Memory } from "./types.js";
@@ -45,6 +45,8 @@ export interface WhyInput {
   oracles?: Record<string, string>;
   /** Tree-contract replays whose runner checkout is unchanged outside `.ai/`. */
   freshCheckouts?: Record<string, boolean>;
+  /** What each sensor's red_ref resolves to now (null: does not resolve). */
+  redShas?: Record<string, string | null>;
   headSha?: string;
 }
 
@@ -120,7 +122,7 @@ export function buildWhyReport(input: WhyInput): WhyReport {
         if (sensor.kind === "regex" && sensor.pattern && lineText) {
           try { lineMatches = new RegExp(sensor.pattern, (sensor.flags ?? "").replace(/[gy]/g, "")).test(lineText); } catch { /* invalid */ }
         }
-        const proof = renderReplayProof(fm.id, sensor, input.replays?.[fm.id], input.headSha, input.oracles?.[fm.id], input.freshCheckouts?.[fm.id]);
+        const proof = renderReplayProof(fm.id, sensor, input.replays?.[fm.id], input.headSha, input.oracles?.[fm.id], input.freshCheckouts?.[fm.id], input.redShas?.[fm.id]);
         sensors.push({
           id: fm.id, kind: sensor.kind, severity: sensor.severity, message: sensor.message,
           ...(lineMatches !== undefined ? { line_matches: lineMatches } : {}),
@@ -252,6 +254,7 @@ export async function collectWhyReport(root: string, target: string): Promise<Wh
   const replays: Record<string, ReplayResult> = {};
   const oracles: Record<string, string> = {};
   const freshCheckouts: Record<string, boolean> = {};
+  const redShas: Record<string, string | null> = {};
   for (const m of memories) {
     const s = m.frontmatter.sensor;
     if (!s || (s.kind !== "shell" && s.kind !== "test")) continue;
@@ -259,12 +262,16 @@ export async function collectWhyReport(root: string, target: string): Promise<Wh
     try { replays[m.frontmatter.id] = JSON.parse(await readFile(replayResultFile(paths.runtimeDir, m.frontmatter.id), "utf8")) as ReplayResult; } catch { /* never replayed here */ }
     const runnerSha = replays[m.frontmatter.id]?.runner?.sha;
     if (runnerSha) freshCheckouts[m.frontmatter.id] = await replayCheckoutUnchanged(root, runnerSha);
+    if (replays[m.frontmatter.id] && s.red_ref) {
+      const resolved = await resolveRedRef(root, s.red_ref);
+      if (resolved !== undefined) redShas[m.frontmatter.id] = resolved;
+    }
   }
   let headSha: string | undefined;
   try { headSha = (await run("git", ["rev-parse", "HEAD"], root)).trim() || undefined; } catch { /* not a git repo */ }
   return buildWhyReport({
     file, ...(line ? { line } : {}), ...(lineText ? { lineText } : {}), memories, docs,
-    ...(blame ? { blame } : {}), history, replays, oracles, freshCheckouts, ...(headSha ? { headSha } : {}),
+    ...(blame ? { blame } : {}), history, replays, oracles, freshCheckouts, redShas, ...(headSha ? { headSha } : {}),
   });
 }
 

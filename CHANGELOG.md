@@ -22,7 +22,11 @@ new features.
     current only while nothing outside `.ai/` differs from the commit it ran from. Otherwise `why` says
     whether it still holds is unknown.
   - `sensors replay --red <other>` still prints its result but no longer replaces the replay of the
-    configured `red_ref`, and a stored result for another red revision is never shown as current.
+    configured `red_ref`. At display time `red_ref` is resolved again: when a branch used as `red_ref`
+    has moved, or no longer resolves, the stored result is shown as history.
+  - A match is a dated observation that states its scope. Under the tree contract, the scope is the
+    tracked files outside `.ai/`, with ignored, generated and external inputs unchecked. Under the
+    exit-code contract, the run happened inside each revision, with installed dependencies unchecked.
   - Results written before this release are not shown as current.
 - **The prevention receipt grades each block with what its sensor carried at the time.** Each new
   prevention event snapshots `red_proven`, `red_ref` and `incident`. Editing a sensor afterwards no

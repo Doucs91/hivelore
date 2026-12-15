@@ -54,3 +54,18 @@ export async function replayCheckoutUnchanged(root: string, runnerSha: string | 
     return false;
   }
 }
+
+/**
+ * The commit a sensor's `red_ref` names NOW (null when it does not resolve here). A branch or tag
+ * used as `red_ref` can move under an unchanged fingerprint, so `why` compares this with the red SHA
+ * the replay actually tested (Codex review of 20ebd44).
+ */
+export async function resolveRedRef(root: string, ref: string | undefined): Promise<string | null | undefined> {
+  if (!ref) return undefined;
+  try {
+    const { stdout } = await execFileAsync("git", ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`], { cwd: root });
+    return stdout.trim() || null;
+  } catch {
+    return null;
+  }
+}

@@ -176,6 +176,11 @@ export interface ReplayProofSensor {
  * for another fingerprint, or with none, is history about some oracle, not the current one.
  * `checkoutUnchanged` (tree contract): the trusted checkout still matches the runner's commit
  * outside `.ai/`; otherwise the runner or a file it reads may have changed, so freshness is unknown.
+ * Even then a match is a dated observation whose scope is stated: ignored, generated and external
+ * inputs can change under a clean checkout (Codex review of 20ebd44).
+ * `configuredRedSha`: what `red_ref` resolves to now (null: it does not resolve). A moved branch
+ * used as `red_ref` makes the stored result history. Undefined: the caller did not resolve it, and
+ * only a hexadecimal `red_ref` can be compared.
  */
 export function renderReplayProof(
   memoryId: string,
@@ -184,6 +189,7 @@ export function renderReplayProof(
   headSha: string | undefined,
   currentOracle?: string,
   checkoutUnchanged?: boolean,
+  configuredRedSha?: string | null,
 ): string | undefined {
   if (sensor.kind !== "shell" && sensor.kind !== "test") return undefined;
   const short = (sha: string): string => sha.slice(0, 7);
@@ -200,8 +206,14 @@ export function renderReplayProof(
     if (currentOracle === undefined || last.oracle.hash !== currentOracle) {
       return `Replay of ${date} ran a different oracle (the command, scenario or red revision changed since), so it no longer applies — ${rerun}`;
     }
-    if (sensor.red_ref && /^[0-9a-f]{7,40}$/i.test(sensor.red_ref) && !last.red.sha.toLowerCase().startsWith(sensor.red_ref.toLowerCase())) {
-      return `Replay of ${date} tested another red revision (${short(last.red.sha)}) than the configured one (${short(sensor.red_ref)}), so it does not apply — ${rerun}`;
+    if (sensor.red_ref) {
+      if (configuredRedSha === null) {
+        return `Replay of ${date} tested red revision ${short(last.red.sha)}, but the configured red_ref (${sensor.red_ref}) does not resolve here, so it is history only — ${rerun}`;
+      }
+      const configured = configuredRedSha ?? (/^[0-9a-f]{7,40}$/i.test(sensor.red_ref) ? sensor.red_ref : undefined);
+      if (configured && !last.red.sha.toLowerCase().startsWith(configured.toLowerCase())) {
+        return `Replay of ${date} tested another red revision (${short(last.red.sha)}) than the configured one (${short(configured)}), so it does not apply — ${rerun}`;
+      }
     }
     const where = headSha && last.green.sha === headSha ? "HEAD" : short(last.green.sha);
     if (last.state === "match" && last.runner?.working_copy) {
@@ -215,7 +227,10 @@ export function renderReplayProof(
       const observed = last.contract === "tree"
         ? `the scenario reports the faulty behaviour at ${short(last.red.sha)} and the expected one at ${where}`
         : `fails at ${short(last.red.sha)}${exitNote(last.red)}, passes at ${where}${exitNote(last.green)}`;
-      return `Replayed ${date}: ${observed}${fix}. The oracle tells the two revisions apart${incident} — ${rerun}`;
+      const scope = last.contract === "tree"
+        ? `Scope: tracked files outside .ai/ unchanged since checkout ${short(last.runner?.sha ?? "")}; ignored, generated and external inputs not checked`
+        : "Scope: run inside each revision; installed dependencies and external inputs not checked";
+      return `Replayed ${date}: ${observed}${fix}. The oracle tells the two revisions apart${incident}. ${scope} — ${rerun}`;
     }
     const failing = last.red.state !== "match" ? last.red : last.green;
     return `Replay ${last.state.replace("_", " ")} (${date}), ${failing.side} side: ${failing.detail} — ${rerun}`;

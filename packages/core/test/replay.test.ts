@@ -142,7 +142,8 @@ describe("renderReplayProof", () => {
   it("says what the replay observed, never \"Proven\"; the incident stays declared, not confirmed", () => {
     expect(renderReplayProof("m", sensor, last, SHA_GREEN, ORACLE, true)).toBe(
       "Replayed 2026-12-11: the scenario reports the faulty behaviour at 342a7c2 and the expected one at HEAD, fix commit b678d9a. " +
-      "The oracle tells the two revisions apart; incident declared, not independently confirmed: #11 — rerun: hivelore sensors replay m",
+      "The oracle tells the two revisions apart; incident declared, not independently confirmed: #11. " +
+      "Scope: tracked files outside .ai/ unchanged since checkout 2603f0f; ignored, generated and external inputs not checked — rerun: hivelore sensors replay m",
     );
     expect(renderReplayProof("m", sensor, last, "f".repeat(40), ORACLE, true)).toContain("the expected one at 2603f0f");
   });
@@ -155,7 +156,8 @@ describe("renderReplayProof", () => {
     const line = renderReplayProof("m", { kind: "test", red_ref: SHA_RED }, legacy, SHA_GREEN, ORACLE)!;
     expect(line).toBe(
       "Replayed 2026-12-11: fails at 342a7c2 (exit 1), passes at HEAD (exit 0). " +
-      "The oracle tells the two revisions apart; no incident declared, so not an incident proof — rerun: hivelore sensors replay m",
+      "The oracle tells the two revisions apart; no incident declared, so not an incident proof. " +
+      "Scope: run inside each revision; installed dependencies and external inputs not checked — rerun: hivelore sensors replay m",
     );
     expect(line).not.toMatch(/proven/i);
   });
@@ -175,6 +177,17 @@ describe("renderReplayProof", () => {
     const other: ReplayResult = { ...last, red: { ...last.red, sha: "9".repeat(40) } };
     expect(renderReplayProof("m", sensor, other, SHA_GREEN, ORACLE, true)).toBe(
       "Replay of 2026-12-11 tested another red revision (9999999) than the configured one (342a7c2), so it does not apply — rerun: hivelore sensors replay m",
+    );
+  });
+
+  it("a symbolic red_ref that moved, or no longer resolves, makes the result history (Codex review of 20ebd44)", () => {
+    const branchSensor = { ...sensor, red_ref: "incident-branch" };
+    expect(renderReplayProof("m", branchSensor, last, SHA_GREEN, ORACLE, true, SHA_RED)).toContain("Replayed 2026-12-11");
+    expect(renderReplayProof("m", branchSensor, last, SHA_GREEN, ORACLE, true, "9".repeat(40))).toBe(
+      "Replay of 2026-12-11 tested another red revision (342a7c2) than the configured one (9999999), so it does not apply — rerun: hivelore sensors replay m",
+    );
+    expect(renderReplayProof("m", branchSensor, last, SHA_GREEN, ORACLE, true, null)).toBe(
+      "Replay of 2026-12-11 tested red revision 342a7c2, but the configured red_ref (incident-branch) does not resolve here, so it is history only — rerun: hivelore sensors replay m",
     );
   });
 
