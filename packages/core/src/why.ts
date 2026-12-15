@@ -17,6 +17,7 @@ import { resolveHaivePaths } from "./paths.js";
 import { memoryRuleLine } from "./rule-line.js";
 import { sensorAppliesToPath } from "./sensors.js";
 import { renderReplayProof, replayResultFile, type ReplayResult } from "./replay.js";
+import { oracleFingerprint } from "./oracle-fingerprint.js";
 import { globToRegExp, isGlobPath } from "./relevance.js";
 import { isRetiredMemory } from "./memory-lifecycle.js";
 import type { Memory } from "./types.js";
@@ -40,6 +41,8 @@ export interface WhyInput {
   history?: WhyCommit[];
   /** Last `sensors replay` result per memory id, and the checkout's HEAD, to state incident proofs. */
   replays?: Record<string, ReplayResult>;
+  /** Current oracle fingerprint per memory id: a stored replay of another oracle is not shown as current. */
+  oracles?: Record<string, string>;
   headSha?: string;
 }
 
@@ -115,7 +118,7 @@ export function buildWhyReport(input: WhyInput): WhyReport {
         if (sensor.kind === "regex" && sensor.pattern && lineText) {
           try { lineMatches = new RegExp(sensor.pattern, (sensor.flags ?? "").replace(/[gy]/g, "")).test(lineText); } catch { /* invalid */ }
         }
-        const proof = renderReplayProof(fm.id, sensor, input.replays?.[fm.id], input.headSha);
+        const proof = renderReplayProof(fm.id, sensor, input.replays?.[fm.id], input.headSha, input.oracles?.[fm.id]);
         sensors.push({
           id: fm.id, kind: sensor.kind, severity: sensor.severity, message: sensor.message,
           ...(lineMatches !== undefined ? { line_matches: lineMatches } : {}),
@@ -245,16 +248,18 @@ export async function collectWhyReport(root: string, target: string): Promise<Wh
   let docs: ReturnType<typeof loadDocFiles> = [];
   try { docs = loadDocFiles(root); } catch { /* docs are a bonus */ }
   const replays: Record<string, ReplayResult> = {};
+  const oracles: Record<string, string> = {};
   for (const m of memories) {
     const s = m.frontmatter.sensor;
     if (!s || (s.kind !== "shell" && s.kind !== "test")) continue;
+    oracles[m.frontmatter.id] = oracleFingerprint(root, s).hash;
     try { replays[m.frontmatter.id] = JSON.parse(await readFile(replayResultFile(paths.runtimeDir, m.frontmatter.id), "utf8")) as ReplayResult; } catch { /* never replayed here */ }
   }
   let headSha: string | undefined;
   try { headSha = (await run("git", ["rev-parse", "HEAD"], root)).trim() || undefined; } catch { /* not a git repo */ }
   return buildWhyReport({
     file, ...(line ? { line } : {}), ...(lineText ? { lineText } : {}), memories, docs,
-    ...(blame ? { blame } : {}), history, replays, ...(headSha ? { headSha } : {}),
+    ...(blame ? { blame } : {}), history, replays, oracles, ...(headSha ? { headSha } : {}),
   });
 }
 

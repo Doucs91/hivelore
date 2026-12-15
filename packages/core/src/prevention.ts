@@ -35,6 +35,21 @@ export interface PreventionEvent {
   kind?: "regex" | "ast" | "shell" | "test" | "checklist" | "command";
   stage?: "pre-commit" | "pre-push" | "ci" | "manual" | "pre-tool-use";
   exit_code?: number;
+  /**
+   * What the sensor carried AT THE TIME of this block (since 0.69.3). A receipt grades each block
+   * with this snapshot, never with metadata edited afterwards: the same historical block used to
+   * move from `documented` to `proven` when someone later edited the sensor (audit by Codex,
+   * 2026-12-15). Absent on older events, whose provenance is unknown.
+   */
+  provenance?: PreventionProvenance;
+}
+
+export interface PreventionProvenance {
+  /** The oracle had failed on its red revision when it was armed. */
+  red_proven: boolean;
+  red_ref?: string;
+  /** An incident the sensor declared (a reference, not a confirmation). */
+  incident?: string;
 }
 
 export type PreventionEventDetail = Pick<PreventionEvent, "kind" | "stage" | "exit_code">;
@@ -48,6 +63,25 @@ export async function appendPreventionEvent(paths: HaivePaths, event: Prevention
   const file = preventionLogPath(paths);
   await mkdir(path.dirname(file), { recursive: true });
   await appendFile(file, JSON.stringify(event) + "\n", "utf8");
+}
+
+/** Snapshot of each fired sensor's evidence, read when the block happens (rare: catches are debounced). */
+async function provenanceAtEvent(paths: HaivePaths, ids: string[]): Promise<Map<string, PreventionProvenance>> {
+  const out = new Map<string, PreventionProvenance>();
+  if (!existsSync(paths.memoriesDir)) return out;
+  const wanted = new Set(ids);
+  const loaded = await loadMemoriesFromDir(paths.memoriesDir).catch(() => [] as LoadedMemory[]);
+  for (const { memory } of loaded) {
+    const id = memory.frontmatter.id;
+    if (!wanted.has(id)) continue;
+    const sensor = memory.frontmatter.sensor;
+    out.set(id, {
+      red_proven: sensor?.red_proven === true,
+      ...(sensor?.red_ref ? { red_ref: sensor.red_ref } : {}),
+      ...(sensor?.incident ? { incident: sensor.incident } : {}),
+    });
+  }
+  return out;
 }
 
 /**
@@ -80,8 +114,12 @@ export async function recordPreventionHits(
   if (recordedIds.length === 0) return [];
   await saveUsageIndex(paths, usage).catch(() => { /* best-effort telemetry */ });
   const at = now.toISOString();
+  const provenance = await provenanceAtEvent(paths, recordedIds);
   for (const id of recordedIds) {
-    await appendPreventionEvent(paths, { at, id, source, ...details[id] }).catch(() => { /* best-effort */ });
+    await appendPreventionEvent(paths, {
+      at, id, source, ...details[id],
+      ...(provenance.has(id) ? { provenance: provenance.get(id)! } : {}),
+    }).catch(() => { /* best-effort */ });
   }
   // Prevention proof lives ONLY in the gitignored cache (usage.json + the prevention log). It used to
   // also be stamped into the memory's frontmatter so it survived a clone — but that runs DURING the
@@ -100,17 +138,22 @@ export interface PreventionReceiptRow {
   stage: "pre-commit" | "pre-push" | "ci" | "manual" | "pre-tool-use" | null;
   exit_code: number | null;
   message: string | null;
-  /** Incident provenance from the sensor frontmatter — the behaviour-harness link, when present. */
+  /** Incident the sensor declared when it blocked (null when none, or when provenance is unknown). */
   incident: string | null;
-  /** The oracle was proven RED on the incident state at arming time (red_ref replay). */
+  /** The oracle had failed on its red revision when armed, as recorded at the time of the block. */
   red_proven: boolean;
   /**
-   * How strong the evidence is that this block prevented a REAL bug (not just a documented preference):
-   *   - `proven`     — a red-proven oracle: the mistake is demonstrably a real incident (RED replay).
-   *   - `incident`   — carries an incident reference (a linked prod issue), but not RED-replayed.
-   *   - `documented` — a validated lesson with no incident proof (a team convention/preference).
+   * What the sensor carried when it blocked. The value names are kept for JSON compatibility, but
+   * none of them confirms an incident:
+   *   - `proven`     — the oracle failed on its red revision at arming. That shows it tells the two
+   *                    revisions apart; a new feature does the same (workstream 3, 2026-12-14).
+   *   - `incident`   — the sensor declared an incident reference, not replayed.
+   *   - `documented` — neither, OR provenance unknown (events logged before 0.69.3): graded at the
+   *                    weakest level rather than with metadata edited after the block.
    */
   evidence: "proven" | "incident" | "documented";
+  /** `at-event`: graded from the snapshot taken at the block; `unknown`: older event, no snapshot. */
+  evidence_provenance: "at-event" | "unknown";
 }
 
 export interface PreventionReceipt {
@@ -122,6 +165,8 @@ export interface PreventionReceipt {
   prevented_count_total: number;
   /** Evidence breakdown of the window's preventions — how many blocked a demonstrably-real incident. */
   by_evidence: { proven: number; incident: number; documented: number };
+  /** Rows counted as `documented` only because they predate provenance snapshots. */
+  evidence_unknown: number;
   trend: PreventionTrend;
   events: PreventionReceiptRow[];
 }
@@ -151,6 +196,7 @@ export function buildPreventionReceipt(
     .map((event): PreventionReceiptRow => {
       const loaded = byId.get(event.id);
       const sensor = loaded?.memory.frontmatter.sensor;
+      const snap = event.provenance;
       return {
         at: event.at,
         id: event.id,
@@ -160,9 +206,10 @@ export function buildPreventionReceipt(
         stage: event.stage ?? null,
         exit_code: event.exit_code ?? null,
         message: sensor?.message ?? null,
-        incident: sensor?.incident ?? null,
-        red_proven: sensor?.red_proven === true,
-        evidence: sensor?.red_proven === true ? "proven" : sensor?.incident ? "incident" : "documented",
+        incident: snap?.incident ?? null,
+        red_proven: snap?.red_proven === true,
+        evidence: snap?.red_proven === true ? "proven" : snap?.incident ? "incident" : "documented",
+        evidence_provenance: snap ? "at-event" : "unknown",
       };
     })
     .sort((a, b) => b.at.localeCompare(a.at));
@@ -181,6 +228,7 @@ export function buildPreventionReceipt(
     previous_total: previousTotal,
     prevented_count_total: preventedCountTotal,
     by_evidence: byEvidence,
+    evidence_unknown: rows.filter((r) => r.evidence_provenance === "unknown").length,
     trend: computePreventionTrend(events, now),
     events: rows,
   };
@@ -203,18 +251,18 @@ export function renderPreventionReceipt(receipt: PreventionReceipt): string {
     `  ${receipt.total} repeat mistake${receipt.total === 1 ? "" : "s"} refused before ${receipt.total === 1 ? "it" : "they"} reached review.`,
   ];
   if (receipt.total > 0) {
-    // Evidence honesty: separate blocks that stopped a DEMONSTRABLY-real incident (red-proven, or an
-    // incident-linked lesson) from blocks that only enforced a documented preference. This is the
-    // empirical claim the whole pitch rests on — grade it, never inflate it.
+    // Evidence honesty: grade each block with what its sensor carried AT THE TIME, and never call a
+    // red/green oracle an incident proof (a new feature passes the same test). Grade it, never inflate it.
     const e = receipt.by_evidence;
-    lines.push(`  Evidence: ${e.proven} red-proven · ${e.incident} incident-linked · ${e.documented} documented-only.`);
+    const unknown = receipt.evidence_unknown > 0 ? ` (${receipt.evidence_unknown} logged before provenance was kept)` : "";
+    lines.push(`  Evidence at the time of each block: ${e.proven} oracle failed on its red revision at arming · ${e.incident} incident declared · ${e.documented} documented only${unknown}. None of these confirms an incident.`);
   }
   for (const row of receipt.events) {
     const kind = row.kind ? `${row.kind} sensor` : row.source;
     const exit = row.exit_code === null ? "" : `, exit ${row.exit_code}`;
     const stage = row.stage ? ` — caught at ${row.stage}` : "";
-    const incident = row.incident ? `  ↩ incident: ${row.incident}` : "";
-    const red = row.red_proven ? "  ✓ RED-proven" : "";
+    const incident = row.incident ? `  ↩ incident declared: ${row.incident}` : "";
+    const red = row.red_proven ? "  ✓ failed on red revision at arming" : "";
     lines.push(`  ✗→✓ ${row.at.slice(0, 10)}  ${row.id.padEnd(32)} (${kind}${exit}${stage})${incident}${red}`);
   }
   lines.push(`  Trend: ${trendClause(receipt.total, receipt.previous_total)}.`);
@@ -253,7 +301,7 @@ export function renderPreventionReceiptShare(receipt: PreventionReceipt): string
       const kind = row.kind ? `${row.kind} sensor` : row.source;
       const exit = row.exit_code === null ? "" : `, exit ${row.exit_code}`;
       const stage = row.stage ? ` — caught at ${row.stage}` : "";
-      const incident = row.incident ? ` ↩ incident: ${row.incident}` : "";
+      const incident = row.incident ? ` ↩ incident declared: ${row.incident}` : "";
       lines.push(`- ✗→✓ \`${row.at.slice(0, 10)}\` **${row.title}** (${kind}${exit}${stage})${incident}`);
     }
     lines.push(

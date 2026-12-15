@@ -792,7 +792,7 @@ export async function proposeSensor(
           ? "Command oracle passes on the current tree; the gate now runs it when the diff touches the sensor's paths (requires enforcement.runCommandSensors=true)."
           : `Accepted at warn severity, but note: ${verdictCmd.status} on the current tree (${verdictCmd.detail}).`) +
         (redProven
-          ? " RED proven: the oracle demonstrably FAILS on the incident state (red_ref) — recorded as red_proven."
+          ? " Red check passed: the oracle FAILS on red_ref and is recorded as red_proven. That shows it tells red_ref from the fix; it does not by itself establish an incident (a new feature passes the same check)."
           : " This warn-only oracle is not RED-proven; pass red_ref before promoting it to block.") +
         (pendingTests.length > 0
           ? ` Note: the routed test is still a PENDING stub (${pendingTests.join(", ")}) — it passes on anything; write the assertion to make this oracle real.`

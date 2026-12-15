@@ -533,7 +533,7 @@ describe("proposeSensor — prove-RED (red_ref) and env containment", () => {
   it("accepts with red_proven when the oracle is GREEN on HEAD and RED on the incident ref", async () => {
     const out = await propose(oracle, incidentSha);
     expect(out.accepted).toBe(true);
-    expect(out.guidance).toMatch(/RED proven/);
+    expect(out.guidance).toMatch(/Red check passed: the oracle FAILS on red_ref.*does not by itself establish an incident/);
     const { readFile: rf } = await import("node:fs/promises");
     const written = await rf(out.file_path!, "utf8");
     expect(written).toContain("red_proven: true");

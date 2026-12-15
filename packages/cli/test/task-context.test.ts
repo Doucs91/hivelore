@@ -143,11 +143,25 @@ describe("task attribution and passive file context", () => {
     const paths = resolveHaivePaths(root);
     await mkdir(paths.haiveDir, { recursive: true });
     await writeFile(path.join(paths.haiveDir, "hivelore.config.json"), JSON.stringify({ autopilot: false, enforcement: { mode: "strict" } }));
-    expect((await finish("read", "no-baseline")).findings.some((f: { code: string }) => f.code === "task-baseline-required")).toBe(true);
+    const missing = (await finish("read", "no-baseline")).findings.find((f: { code: string }) => f.code === "task-baseline-required");
+    expect(missing?.message).toContain("Read completion cannot be verified: no session-start baseline was recorded");
     await startTaskSession(paths, "read", "read");
     expect((await finish("read", "read")).should_block).toBe(false);
+    // HEAD moves with identical files: name the revisions, never an empty "modified files" list (Codex audit).
+    const before = (await gitText(root, ["rev-parse", "HEAD"])).trim();
+    await gitText(root, ["commit", "--allow-empty", "-m", "empty"]);
+    const moved = await finish("read", "read");
+    expect(moved.should_block).toBe(true);
+    expect(moved.findings.some((f: { code: string }) => f.code === "read-task-modified-files")).toBe(false);
+    const headMoved = moved.findings.find((f: { code: string }) => f.code === "read-task-head-moved");
+    expect(headMoved?.message).toContain(`(${before.slice(0, 7)} → `);
+    expect(headMoved?.message).toContain("the worktree files are unchanged");
+    await gitText(root, ["reset", "-q", "--soft", "HEAD~1"]);
+    expect((await finish("read", "read")).should_block).toBe(false);
     await writeFile(path.join(root, "source with spaces.ts"), "fixed\n");
-    expect((await finish("read", "read")).should_block).toBe(true);
+    const edited = await finish("read", "read");
+    expect(edited.should_block).toBe(true);
+    expect(edited.findings.find((f: { code: string }) => f.code === "read-task-modified-files")?.affected_files).toEqual(["source with spaces.ts"]);
     const local = await finish("local", "read");
     expect(local.should_block).toBe(false);
     expect(local.findings.some((f: { code: string }) => f.code === "local-completion")).toBe(true);

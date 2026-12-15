@@ -669,11 +669,26 @@ async function buildFinishReport(dir: string | undefined, opts: FinishOptions = 
   }
   findings.push({ severity: "info", code: "completion-mode", message: `Completion contract: ${completionMode}.` });
   if (completionMode === "read") {
-    if (!sameBranch) findings.push({ severity: "error", code: "task-baseline-required",
-      message: "Read completion requires a recent session-start baseline on this branch.",
-      fix: "Start read tasks with `hivelore enforce session-start --mode read` before working.", impact: 100 });
-    else if (changedSince(session.baseline, snapshot).length || session.head !== (await gitText(root, ["rev-parse", "HEAD"]).catch(() => "")).trim()) findings.push({ severity: "error", code: "read-task-modified-files",
-      message: "The worktree changed since this read task started.", affected_files: changedSince(session.baseline, snapshot), impact: 100 });
+    if (!sameBranch) {
+      // Say WHY the check is unavailable: nothing recorded, or a baseline from another branch.
+      const why = session
+        ? `the session baseline was recorded on branch ${session.branch || "(detached)"}, not ${status.branch ?? "(detached)"}`
+        : "no session-start baseline was recorded for this task";
+      findings.push({ severity: "error", code: "task-baseline-required",
+        message: `Read completion cannot be verified: ${why}, so Hivelore cannot tell whether the task changed anything.`,
+        fix: "Start read tasks with `hivelore enforce session-start --mode read` before working.", impact: 100 });
+    } else {
+      const changed = changedSince(session.baseline, snapshot);
+      const head = (await gitText(root, ["rev-parse", "HEAD"]).catch(() => "")).trim();
+      if (changed.length) findings.push({ severity: "error", code: "read-task-modified-files",
+        message: `${changed.length} file(s) changed since this read task started.`, affected_files: changed, impact: 100 });
+      // A moved HEAD with identical files is a different fact: name the revisions, not an empty file list.
+      if (session.head !== head) findings.push({ severity: "error", code: "read-task-head-moved",
+        message: `HEAD moved since this read task started (${session.head ? session.head.slice(0, 7) : "none"} → ${head ? head.slice(0, 7) : "none"})` +
+          (changed.length ? "." : "; the worktree files are unchanged."),
+        fix: "A read task must leave the revision where it found it. If the move was intended (a pull, a commit), finish with --mode local or commit instead.",
+        impact: 100 });
+    }
     return finishReport(root, initialized, mode, findings, config);
   }
   if (completionMode === "local") {

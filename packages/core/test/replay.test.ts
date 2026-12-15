@@ -1,6 +1,10 @@
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   buildFrontmatter,
+  oracleFingerprint,
   combineReplay,
   detectSensorWeakening,
   judgeReplaySide,
@@ -44,8 +48,8 @@ describe("judgeReplaySide — tree contract (the runner's verdict decides)", () 
 
   it("a match from a runner with uncommitted changes is a working check, not a proof", () => {
     const side = (x: "red" | "green", sha: string) => ({ side: x, sha, state: "match" as const, detail: "" });
-    const last = { memory_id: "m", state: "match" as const, red: side("red", SHA_RED), green: side("green", SHA_GREEN), at: "2026-12-11T00:00:00Z", contract: "tree" as const, runner: { sha: SHA_GREEN, working_copy: true } };
-    const line = renderReplayProof("m", { kind: "test", red_ref: SHA_RED }, last, SHA_GREEN)!;
+    const last = { memory_id: "m", state: "match" as const, red: side("red", SHA_RED), green: side("green", SHA_GREEN), at: "2026-12-11T00:00:00Z", contract: "tree" as const, runner: { sha: SHA_GREEN, working_copy: true }, oracle: { hash: "h", inputs: [] } };
+    const line = renderReplayProof("m", { kind: "test", red_ref: SHA_RED }, last, SHA_GREEN, "h")!;
     expect(line).toMatch(/^Working-copy check, not a proof/);
     expect(line).not.toContain("Proven");
   });
@@ -124,33 +128,83 @@ describe("combineReplay", () => {
 
 describe("renderReplayProof", () => {
   const sensor = { kind: "test", red_ref: SHA_RED, fix_ref: "b678d9a587eb47911b6bb2692d5e1cb70d817880", incident: "#11" };
+  const ORACLE = "a".repeat(64);
   const last: ReplayResult = {
     memory_id: "m", state: "match", at: "2026-12-11T22:00:00.000Z", contract: "tree",
     red: { side: "red", sha: SHA_RED, state: "match", detail: "" },
     green: { side: "green", sha: SHA_GREEN, state: "match", detail: "" },
+    oracle: { hash: ORACLE, inputs: [] },
   };
 
-  it("names both revisions, the fix and the rerun command; HEAD when the green SHA is HEAD", () => {
-    expect(renderReplayProof("m", sensor, last, SHA_GREEN)).toBe(
-      "Proven: fails at 342a7c2, passes at HEAD, fixed in b678d9a (replayed 2026-12-11) — rerun: hivelore sensors replay m",
+  it("says what the replay observed, never \"Proven\"; the incident stays declared, not confirmed", () => {
+    expect(renderReplayProof("m", sensor, last, SHA_GREEN, ORACLE)).toBe(
+      "Replayed 2026-12-11: the scenario reports the faulty behaviour at 342a7c2 and the expected one at HEAD, fix commit b678d9a. " +
+      "The oracle tells the two revisions apart; incident declared, not independently confirmed: #11 — rerun: hivelore sensors replay m",
     );
-    expect(renderReplayProof("m", sensor, last, "f".repeat(40))).toContain("passes at 2603f0f");
+    expect(renderReplayProof("m", sensor, last, "f".repeat(40), ORACLE)).toContain("the expected one at 2603f0f");
+  });
+
+  it("a red/green pair with no declared incident is not called an incident proof (a new feature passes it too)", () => {
+    const legacy: ReplayResult = {
+      ...last, contract: "exit-code",
+      red: { ...last.red, exit_code: 1 }, green: { ...last.green, exit_code: 0 },
+    };
+    const line = renderReplayProof("m", { kind: "test", red_ref: SHA_RED }, legacy, SHA_GREEN, ORACLE)!;
+    expect(line).toBe(
+      "Replayed 2026-12-11: fails at 342a7c2 (exit 1), passes at HEAD (exit 0). " +
+      "The oracle tells the two revisions apart; no incident declared, so not an incident proof — rerun: hivelore sensors replay m",
+    );
+    expect(line).not.toMatch(/proven/i);
+  });
+
+  it("a result recorded for another oracle, or with no fingerprint, is never shown as current", () => {
+    expect(renderReplayProof("m", sensor, last, SHA_GREEN, "b".repeat(64))).toBe(
+      "Replay of 2026-12-11 ran a different oracle (the command, scenario or red revision changed since), so it no longer applies — rerun: hivelore sensors replay m",
+    );
+    expect(renderReplayProof("m", sensor, last, SHA_GREEN, undefined)).toContain("ran a different oracle");
+    const { oracle: _drop, ...old } = last;
+    expect(renderReplayProof("m", sensor, old, SHA_GREEN, ORACLE)).toBe(
+      "Replay of 2026-12-11 predates oracle fingerprints: it may have run another command or scenario, so it is not shown as current — rerun: hivelore sensors replay m",
+    );
   });
 
   it("reports a failed replay with the failing side", () => {
     const bad: ReplayResult = { ...last, state: "mismatch", green: { ...last.green, state: "mismatch", detail: "the oracle fails after the fix" } };
-    expect(renderReplayProof("m", sensor, bad, SHA_GREEN)).toBe(
+    expect(renderReplayProof("m", sensor, bad, SHA_GREEN, ORACLE)).toBe(
       "Replay mismatch (2026-12-11), green side: the oracle fails after the fix — rerun: hivelore sensors replay m",
     );
   });
 
-  it("without a replay here: the recorded revision, or a historical proof, or nothing", () => {
-    expect(renderReplayProof("m", sensor, undefined, SHA_GREEN)).toContain("Incident revision recorded: 342a7c2, fixed in b678d9a; not replayed");
+  it("without a replay here: the recorded revision, or what arming recorded, or nothing", () => {
+    expect(renderReplayProof("m", sensor, undefined, SHA_GREEN)).toContain("Red revision recorded: 342a7c2, fix commit b678d9a; not replayed");
     expect(renderReplayProof("m", { kind: "test", red_proven: true }, undefined, SHA_GREEN)).toBe(
-      "Historical proof: failed on the incident state when armed (revision not recorded)",
+      "Recorded at arming: the oracle failed on the red revision (revision not kept, cannot be replayed)",
     );
     expect(renderReplayProof("m", { kind: "test" }, undefined, SHA_GREEN)).toBeUndefined();
     expect(renderReplayProof("m", { kind: "regex", red_ref: SHA_RED }, undefined, SHA_GREEN)).toBeUndefined();
+  });
+});
+
+describe("oracleFingerprint", () => {
+  it("changes with the command, the red revision and, under the tree contract, the runner and its relative imports", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "hivelore-oracle-"));
+    try {
+      await mkdir(path.join(root, "scripts"), { recursive: true });
+      await writeFile(path.join(root, "scripts/run.mjs"), 'import { x } from "./lib.mjs";\nx();\n');
+      await writeFile(path.join(root, "scripts/lib.mjs"), "export const x = () => 1;\n");
+      const tree = { kind: "test" as const, command: "node scripts/run.mjs", replay_contract: "tree" as const, red_ref: SHA_RED };
+      const base = oracleFingerprint(root, tree);
+      expect(base.inputs).toEqual(["scripts/lib.mjs", "scripts/run.mjs"]);
+      expect(oracleFingerprint(root, tree).hash).toBe(base.hash);
+      expect(oracleFingerprint(root, { ...tree, command: "node -e 'process.exit(0)'" }).hash).not.toBe(base.hash);
+      expect(oracleFingerprint(root, { ...tree, red_ref: SHA_GREEN }).hash).not.toBe(base.hash);
+      await writeFile(path.join(root, "scripts/lib.mjs"), "export const x = () => 2;\n");
+      expect(oracleFingerprint(root, tree).hash).not.toBe(base.hash);
+      // Exit-code contract: the files run inside each revision, pinned by the recorded SHAs.
+      expect(oracleFingerprint(root, { ...tree, replay_contract: undefined }).inputs).toEqual([]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 });
 
