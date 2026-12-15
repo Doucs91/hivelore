@@ -59,7 +59,7 @@ import {
   sensorInputLimitViolation,
 } from "@hivelore/mcp";
 import { executeCommandSensors } from "../utils/command-sensors.js";
-import { replaySensor, saveReplayResult } from "../utils/replay.js";
+import { replaySensor, resolveCommit, saveReplayResult } from "../utils/replay.js";
 import { commandScopeHash, evaluation, gitHeadSha } from "../utils/sensor-evaluations.js";
 import { ui } from "../utils/ui.js";
 
@@ -1009,7 +1009,12 @@ export function registerSensors(program: Command): void {
         return;
       }
       const result = await replaySensor(root, id, sensor, { red, green: opts.green }, found.filePath);
-      await saveReplayResult(paths, result);
+      // Only a replay of the CONFIGURED red revision may stand for the sensor in `why`. An exploratory
+      // --red keeps its JSON output but never overwrites that result (Codex review, 0.69.3).
+      const configuredRed = sensor.red_ref ? await resolveCommit(root, sensor.red_ref) : undefined;
+      const onConfiguredRed = configuredRed !== undefined && result.red.sha === configuredRed;
+      if (onConfiguredRed) await saveReplayResult(paths, result);
+      else if (!opts.json) console.log(ui.dim(`  red revision ${result.red.sha.slice(0, 7)} is not the configured red_ref: result not kept for \`hivelore why\``));
       if (opts.json) {
         console.log(JSON.stringify(result, null, 2));
       } else {

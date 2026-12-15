@@ -20,6 +20,7 @@ import {
   relateCiFailure,
   renderReplayProof,
   oracleFingerprint,
+  replayCheckoutUnchanged,
   renderWhyReport,
   resolveHaivePaths,
   type CiInfraCause,
@@ -155,7 +156,9 @@ export function registerWhy(program: Command): void {
           out.push(`  • ${r.rule}  (${r.type} ${r.id} · shared: ${r.shared.join(", ")})`);
           // The incident's replayable proof, when the lesson has one: the next check to run.
           const sensor = byId.get(r.id)?.frontmatter.sensor;
-          const proof = sensor ? renderReplayProof(r.id, sensor, await loadReplayResult(paths, r.id), head, oracleFingerprint(root, sensor).hash) : undefined;
+          const last = sensor ? await loadReplayResult(paths, r.id) : undefined;
+          const fresh = last?.runner?.sha ? await replayCheckoutUnchanged(root, last.runner.sha) : undefined;
+          const proof = sensor ? renderReplayProof(r.id, sensor, last, head, oracleFingerprint(sensor).hash, fresh) : undefined;
           if (proof) out.push(`      ${proof}`);
         }
       }

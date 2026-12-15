@@ -68,7 +68,7 @@ export interface ReplayResult {
    * oracle's current one is history about another oracle, never the current proof. Absent on
    * results written before 0.69.3.
    */
-  oracle?: { hash: string; inputs: string[] };
+  oracle?: { hash: string };
 }
 
 const VERDICTS = new Set(["match", "mismatch", "unavailable"]);
@@ -174,6 +174,8 @@ export interface ReplayProofSensor {
  *
  * `currentOracle` is the fingerprint of the oracle as it would run now. A stored result recorded
  * for another fingerprint, or with none, is history about some oracle, not the current one.
+ * `checkoutUnchanged` (tree contract): the trusted checkout still matches the runner's commit
+ * outside `.ai/`; otherwise the runner or a file it reads may have changed, so freshness is unknown.
  */
 export function renderReplayProof(
   memoryId: string,
@@ -181,6 +183,7 @@ export function renderReplayProof(
   last: ReplayResult | undefined,
   headSha: string | undefined,
   currentOracle?: string,
+  checkoutUnchanged?: boolean,
 ): string | undefined {
   if (sensor.kind !== "shell" && sensor.kind !== "test") return undefined;
   const short = (sha: string): string => sha.slice(0, 7);
@@ -197,9 +200,16 @@ export function renderReplayProof(
     if (currentOracle === undefined || last.oracle.hash !== currentOracle) {
       return `Replay of ${date} ran a different oracle (the command, scenario or red revision changed since), so it no longer applies — ${rerun}`;
     }
+    if (sensor.red_ref && /^[0-9a-f]{7,40}$/i.test(sensor.red_ref) && !last.red.sha.toLowerCase().startsWith(sensor.red_ref.toLowerCase())) {
+      return `Replay of ${date} tested another red revision (${short(last.red.sha)}) than the configured one (${short(sensor.red_ref)}), so it does not apply — ${rerun}`;
+    }
     const where = headSha && last.green.sha === headSha ? "HEAD" : short(last.green.sha);
     if (last.state === "match" && last.runner?.working_copy) {
       return `Working-copy check, not a proof (runner had uncommitted changes): failed at ${short(last.red.sha)}, passed at ${where} (${date}) — commit the runner, then ${rerun}`;
+    }
+    if (last.contract === "tree" && checkoutUnchanged !== true) {
+      const from = last.runner?.sha ? ` from checkout ${short(last.runner.sha)}` : "";
+      return `Replay of ${date} (${last.state.replace("_", " ")}) ran${from}; files outside .ai/ changed since, so whether it still holds is unknown — ${rerun}`;
     }
     if (last.state === "match") {
       const observed = last.contract === "tree"

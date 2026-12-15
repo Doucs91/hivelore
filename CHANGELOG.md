@@ -14,12 +14,16 @@ new features.
   (exit 1), passes at HEAD (exit 0). The oracle tells the two revisions apart", followed by the
   incident as declared ("incident declared, not independently confirmed: …"), or by "no incident
   declared, so not an incident proof".
-- **A replay is tied to the oracle it ran.** Each result records a fingerprint of the command, the
-  red revision, the replay contract and the timeout. Under `replay_contract: tree` it also covers the
-  runner script and the files it imports by relative path. When the oracle changes, `why` says the
-  old replay no longer applies. Before, a command replaced by one that always passes kept the old
-  proof until the next replay. Results written before this release are shown as unverifiable, not as
-  current.
+- **A replay is tied to the oracle it ran.**
+  - Each result records a fingerprint of the command, the red revision, the replay contract and the
+    timeout. When any of them changes, `why` says the old replay no longer applies. Before, a command
+    replaced by one that always passes kept the old proof until the next replay.
+  - Under `replay_contract: tree` the runner can read any file of the checkout, so a result stays
+    current only while nothing outside `.ai/` differs from the commit it ran from. Otherwise `why` says
+    whether it still holds is unknown.
+  - `sensors replay --red <other>` still prints its result but no longer replaces the replay of the
+    configured `red_ref`, and a stored result for another red revision is never shown as current.
+  - Results written before this release are not shown as current.
 - **The prevention receipt grades each block with what its sensor carried at the time.** Each new
   prevention event snapshots `red_proven`, `red_ref` and `incident`. Editing a sensor afterwards no
   longer upgrades a past block from `documented` to `proven`. Older events count as documented, and
@@ -28,8 +32,8 @@ new features.
   that none of the grades confirms an incident.
 - **`finish --mode read` names what it cannot verify.** Without a baseline it says that read
   completion cannot be verified, and why (none recorded, or recorded on another branch). A moved
-  `HEAD` with unchanged files is reported as `read-task-head-moved` with both revisions, instead of
-  `read-task-modified-files` with an empty file list.
+  `HEAD` is reported as `read-task-head-moved` with both revisions and the files that differ between
+  them, instead of `read-task-modified-files` with an empty file list.
 - Wording aligned in `sensors propose`, `propose_sensor`, `mem_tried`, `doctor` and the README.
 
 ## [0.69.2] — A merged release no longer fails `finish`

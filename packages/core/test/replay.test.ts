@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -5,6 +6,7 @@ import { describe, expect, it } from "vitest";
 import {
   buildFrontmatter,
   oracleFingerprint,
+  replayCheckoutUnchanged,
   combineReplay,
   detectSensorWeakening,
   judgeReplaySide,
@@ -48,7 +50,7 @@ describe("judgeReplaySide — tree contract (the runner's verdict decides)", () 
 
   it("a match from a runner with uncommitted changes is a working check, not a proof", () => {
     const side = (x: "red" | "green", sha: string) => ({ side: x, sha, state: "match" as const, detail: "" });
-    const last = { memory_id: "m", state: "match" as const, red: side("red", SHA_RED), green: side("green", SHA_GREEN), at: "2026-12-11T00:00:00Z", contract: "tree" as const, runner: { sha: SHA_GREEN, working_copy: true }, oracle: { hash: "h", inputs: [] } };
+    const last = { memory_id: "m", state: "match" as const, red: side("red", SHA_RED), green: side("green", SHA_GREEN), at: "2026-12-11T00:00:00Z", contract: "tree" as const, runner: { sha: SHA_GREEN, working_copy: true }, oracle: { hash: "h" } };
     const line = renderReplayProof("m", { kind: "test", red_ref: SHA_RED }, last, SHA_GREEN, "h")!;
     expect(line).toMatch(/^Working-copy check, not a proof/);
     expect(line).not.toContain("Proven");
@@ -133,15 +135,16 @@ describe("renderReplayProof", () => {
     memory_id: "m", state: "match", at: "2026-12-11T22:00:00.000Z", contract: "tree",
     red: { side: "red", sha: SHA_RED, state: "match", detail: "" },
     green: { side: "green", sha: SHA_GREEN, state: "match", detail: "" },
-    oracle: { hash: ORACLE, inputs: [] },
+    oracle: { hash: ORACLE },
+    runner: { sha: SHA_GREEN, working_copy: false },
   };
 
   it("says what the replay observed, never \"Proven\"; the incident stays declared, not confirmed", () => {
-    expect(renderReplayProof("m", sensor, last, SHA_GREEN, ORACLE)).toBe(
+    expect(renderReplayProof("m", sensor, last, SHA_GREEN, ORACLE, true)).toBe(
       "Replayed 2026-12-11: the scenario reports the faulty behaviour at 342a7c2 and the expected one at HEAD, fix commit b678d9a. " +
       "The oracle tells the two revisions apart; incident declared, not independently confirmed: #11 — rerun: hivelore sensors replay m",
     );
-    expect(renderReplayProof("m", sensor, last, "f".repeat(40), ORACLE)).toContain("the expected one at 2603f0f");
+    expect(renderReplayProof("m", sensor, last, "f".repeat(40), ORACLE, true)).toContain("the expected one at 2603f0f");
   });
 
   it("a red/green pair with no declared incident is not called an incident proof (a new feature passes it too)", () => {
@@ -168,9 +171,24 @@ describe("renderReplayProof", () => {
     );
   });
 
+  it("a replay of another red revision than the configured one does not apply (Codex review)", () => {
+    const other: ReplayResult = { ...last, red: { ...last.red, sha: "9".repeat(40) } };
+    expect(renderReplayProof("m", sensor, other, SHA_GREEN, ORACLE, true)).toBe(
+      "Replay of 2026-12-11 tested another red revision (9999999) than the configured one (342a7c2), so it does not apply — rerun: hivelore sensors replay m",
+    );
+  });
+
+  it("tree contract: once the checkout changed outside .ai/, freshness is unknown (a runner may read any file)", () => {
+    for (const fresh of [false, undefined]) {
+      expect(renderReplayProof("m", sensor, last, SHA_GREEN, ORACLE, fresh)).toBe(
+        "Replay of 2026-12-11 (match) ran from checkout 2603f0f; files outside .ai/ changed since, so whether it still holds is unknown — rerun: hivelore sensors replay m",
+      );
+    }
+  });
+
   it("reports a failed replay with the failing side", () => {
     const bad: ReplayResult = { ...last, state: "mismatch", green: { ...last.green, state: "mismatch", detail: "the oracle fails after the fix" } };
-    expect(renderReplayProof("m", sensor, bad, SHA_GREEN, ORACLE)).toBe(
+    expect(renderReplayProof("m", sensor, bad, SHA_GREEN, ORACLE, true)).toBe(
       "Replay mismatch (2026-12-11), green side: the oracle fails after the fix — rerun: hivelore sensors replay m",
     );
   });
@@ -185,23 +203,41 @@ describe("renderReplayProof", () => {
   });
 });
 
-describe("oracleFingerprint", () => {
-  it("changes with the command, the red revision and, under the tree contract, the runner and its relative imports", async () => {
+describe("oracleFingerprint / replayCheckoutUnchanged", () => {
+  it("changes with the command, the red revision, the contract and the timeout", () => {
+    const tree = { kind: "test" as const, command: "node scripts/run.mjs", replay_contract: "tree" as const, red_ref: SHA_RED };
+    const base = oracleFingerprint(tree).hash;
+    expect(oracleFingerprint({ ...tree }).hash).toBe(base);
+    expect(oracleFingerprint({ ...tree, command: "node -e 'process.exit(0)'" }).hash).not.toBe(base);
+    expect(oracleFingerprint({ ...tree, red_ref: SHA_GREEN }).hash).not.toBe(base);
+    expect(oracleFingerprint({ ...tree, replay_contract: undefined }).hash).not.toBe(base);
+    expect(oracleFingerprint({ ...tree, timeout_ms: 5 }).hash).not.toBe(base);
+  });
+
+  it("the checkout is unchanged only while nothing outside .ai/ differs from the runner's commit", async () => {
     const root = await mkdtemp(path.join(tmpdir(), "hivelore-oracle-"));
+    const git = (args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
     try {
+      git(["init", "-q", "-b", "main"]); git(["config", "user.email", "t@example.com"]); git(["config", "user.name", "T"]);
       await mkdir(path.join(root, "scripts"), { recursive: true });
-      await writeFile(path.join(root, "scripts/run.mjs"), 'import { x } from "./lib.mjs";\nx();\n');
-      await writeFile(path.join(root, "scripts/lib.mjs"), "export const x = () => 1;\n");
-      const tree = { kind: "test" as const, command: "node scripts/run.mjs", replay_contract: "tree" as const, red_ref: SHA_RED };
-      const base = oracleFingerprint(root, tree);
-      expect(base.inputs).toEqual(["scripts/lib.mjs", "scripts/run.mjs"]);
-      expect(oracleFingerprint(root, tree).hash).toBe(base.hash);
-      expect(oracleFingerprint(root, { ...tree, command: "node -e 'process.exit(0)'" }).hash).not.toBe(base.hash);
-      expect(oracleFingerprint(root, { ...tree, red_ref: SHA_GREEN }).hash).not.toBe(base.hash);
-      await writeFile(path.join(root, "scripts/lib.mjs"), "export const x = () => 2;\n");
-      expect(oracleFingerprint(root, tree).hash).not.toBe(base.hash);
-      // Exit-code contract: the files run inside each revision, pinned by the recorded SHAs.
-      expect(oracleFingerprint(root, { ...tree, replay_contract: undefined }).inputs).toEqual([]);
+      await writeFile(path.join(root, "scripts/run.cjs"), "require('./target');\n");
+      await writeFile(path.join(root, "scripts/target.js"), "module.exports = 1;\n");
+      git(["add", "."]); git(["commit", "-qm", "runner"]);
+      const sha = git(["rev-parse", "HEAD"]);
+      expect(await replayCheckoutUnchanged(root, sha)).toBe(true);
+      await mkdir(path.join(root, ".ai"), { recursive: true });
+      await writeFile(path.join(root, ".ai/note.md"), "x\n");
+      expect(await replayCheckoutUnchanged(root, sha)).toBe(true);
+      // The extensionless dependency of the review case: any file outside .ai/ counts.
+      await writeFile(path.join(root, "scripts/target.js"), "module.exports = 2;\n");
+      expect(await replayCheckoutUnchanged(root, sha)).toBe(false);
+      git(["commit", "-qam", "change the dependency"]);
+      expect(await replayCheckoutUnchanged(root, sha)).toBe(false);
+      expect(await replayCheckoutUnchanged(root, git(["rev-parse", "HEAD"]))).toBe(true);
+      await writeFile(path.join(root, "scripts/new.js"), "1\n");
+      expect(await replayCheckoutUnchanged(root, git(["rev-parse", "HEAD"]))).toBe(false);
+      expect(await replayCheckoutUnchanged(root, undefined)).toBe(false);
+      expect(await replayCheckoutUnchanged(root, "f".repeat(40))).toBe(false);
     } finally {
       await rm(root, { recursive: true, force: true });
     }

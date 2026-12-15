@@ -103,14 +103,27 @@ describe("hivelore sensors replay", () => {
     expect(why.stdout).toContain("incident declared, not independently confirmed: calc #1");
     expect(why.stdout).toContain(`rerun: hivelore sensors replay ${id}`);
     expect(why.stdout).not.toContain("Proven");
-    expect(out.oracle.inputs).toEqual(["scripts/calc-replay.cjs"]);
+    expect(out.oracle.hash).toMatch(/^[0-9a-f]{64}$/);
 
-    // The runner changes after the replay: the stored result is about another oracle (Codex audit).
-    await writeFile(path.join(repo, "scripts/calc-replay.cjs"), `${TREE_RUNNER}\n// rewritten\n`);
-    await git(repo, ["commit", "-qam", "rewrite the runner"]);
+    // A file the runner reads changes after the replay: its freshness is unknown (Codex audit + review).
+    await writeFile(path.join(repo, "src/calc.js"), "module.exports = () => 3;\n");
+    await git(repo, ["commit", "-qam", "change what the runner reads"]);
     const stale = (await cli(repo, ["why", "src/calc.js"])).stdout;
-    expect(stale).toContain("ran a different oracle");
+    expect(stale).toContain(`ran from checkout ${armedSha.slice(0, 7)}; files outside .ai/ changed since, so whether it still holds is unknown`);
     expect(stale).not.toContain("Replayed ");
+  });
+
+  it("an exploratory --red never replaces the configured replay (Codex review)", async () => {
+    const id = await writeMemory("calc-red", {
+      command: "node -e \"process.exit(require('./src/calc.js')() === 2 ? 0 : 1)\"", red_ref: fixSha,
+    });
+    // Configured red = the fix itself: the oracle passes there, so the configured replay is a mismatch.
+    expect(JSON.parse((await cli(repo, ["sensors", "replay", id, "--commands", "--json"])).stdout).state).toBe("mismatch");
+    const explored = JSON.parse((await cli(repo, ["sensors", "replay", id, "--commands", "--json", "--red", redSha])).stdout);
+    expect(explored.state).toBe("match");
+    const why = (await cli(repo, ["why", "src/calc.js"])).stdout;
+    expect(why).toContain("Replay mismatch");
+    expect(why).not.toContain("Replayed ");
   });
 
   it("a command replaced by one that always passes never keeps the old replay (Codex audit, 2026-12-15)", async () => {

@@ -131,9 +131,10 @@ the next agent can re-check it: `hivelore sensors replay <id>` runs the oracle o
 revision (it must fail) and on HEAD (it must pass), each in a scratch worktree, and answers `match`,
 `mismatch`, `unavailable` or `execution_error`. `hivelore why` and `ci why` show the last result with
 the command to rerun it, and the incident only as declared (`incident`), never as confirmed. Since
-v0.69.3 a result is tied to a fingerprint of the oracle it ran (command, red revision and, under
-`replay_contract: tree`, the runner and its relative imports): once that oracle changes, the old
-result is shown as no longer applying, never as current. A scenario written *with* the fix does not exist at the incident revision:
+v0.69.3 a result is tied to a fingerprint of the oracle it ran (command, red revision, contract,
+timeout): once that oracle changes, the old result is shown as no longer applying. Under
+`replay_contract: tree` it stays current only while nothing outside `.ai/` changed since the commit
+the runner ran from. A scenario written *with* the fix does not exist at the incident revision:
 set `replay_contract: tree` and the runner runs from your checkout with `HIVELORE_REPLAY_TREE`
 pointing at the revision under test, writing its verdict to `HIVELORE_REPLAY_RESULT` (no verdict =
 `execution_error`, never a pass). `replay_only: true` keeps a slow replay out of the commit gate.

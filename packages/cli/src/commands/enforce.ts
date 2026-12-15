@@ -682,12 +682,26 @@ async function buildFinishReport(dir: string | undefined, opts: FinishOptions = 
       const head = (await gitText(root, ["rev-parse", "HEAD"]).catch(() => "")).trim();
       if (changed.length) findings.push({ severity: "error", code: "read-task-modified-files",
         message: `${changed.length} file(s) changed since this read task started.`, affected_files: changed, impact: 100 });
-      // A moved HEAD with identical files is a different fact: name the revisions, not an empty file list.
-      if (session.head !== head) findings.push({ severity: "error", code: "read-task-head-moved",
-        message: `HEAD moved since this read task started (${session.head ? session.head.slice(0, 7) : "none"} → ${head ? head.slice(0, 7) : "none"})` +
-          (changed.length ? "." : "; the worktree files are unchanged."),
-        fix: "A read task must leave the revision where it found it. If the move was intended (a pull, a commit), finish with --mode local or commit instead.",
-        impact: 100 });
+      // A moved HEAD is a different fact from edited files: name the revisions, and say what changed
+      // between their trees only after comparing them (a clean worktree says nothing about a commit).
+      if (session.head !== head) {
+        const span = `${session.head ? session.head.slice(0, 7) : "none"} → ${head ? head.slice(0, 7) : "none"}`;
+        let committed: string[] | null = null;
+        if (session.head && head) {
+          committed = (await gitText(root, ["diff", "--name-only", "--no-renames", "-z", session.head, head]).catch(() => null))
+            ?.split("\0").filter(Boolean) ?? null;
+        }
+        const what = committed === null
+          ? "; the two revisions could not be compared"
+          : committed.length
+            ? `; ${committed.length} file(s) differ between the two revisions`
+            : "; both revisions have the same files";
+        findings.push({ severity: "error", code: "read-task-head-moved",
+          message: `HEAD moved since this read task started (${span})${what}.`,
+          ...(committed?.length ? { affected_files: committed } : {}),
+          fix: "A read task must leave the revision where it found it. If the move was intended (a pull, a commit), finish with --mode local or commit instead.",
+          impact: 100 });
+      }
     }
     return finishReport(root, initialized, mode, findings, config);
   }

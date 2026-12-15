@@ -155,8 +155,15 @@ describe("task attribution and passive file context", () => {
     expect(moved.findings.some((f: { code: string }) => f.code === "read-task-modified-files")).toBe(false);
     const headMoved = moved.findings.find((f: { code: string }) => f.code === "read-task-head-moved");
     expect(headMoved?.message).toContain(`(${before.slice(0, 7)} → `);
-    expect(headMoved?.message).toContain("the worktree files are unchanged");
+    expect(headMoved?.message).toContain("both revisions have the same files");
     await gitText(root, ["reset", "-q", "--soft", "HEAD~1"]);
+    // A commit that changed a file leaves a clean worktree: never claim the files are unchanged (Codex review).
+    await writeFile(path.join(root, "committed.md"), "x\n");
+    await gitText(root, ["add", "committed.md"]); await gitText(root, ["commit", "-m", "content"]);
+    const committed = (await finish("read", "read")).findings.find((f: { code: string }) => f.code === "read-task-head-moved");
+    expect(committed?.message).toContain("1 file(s) differ between the two revisions");
+    expect(committed?.affected_files).toEqual(["committed.md"]);
+    await gitText(root, ["reset", "-q", "--hard", "HEAD~1"]);
     expect((await finish("read", "read")).should_block).toBe(false);
     await writeFile(path.join(root, "source with spaces.ts"), "fixed\n");
     const edited = await finish("read", "read");
