@@ -1,6 +1,14 @@
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { buildFrontmatter } from "../src/index.js";
+import { serializeMemory } from "../src/parser.js";
+import { resolveHaivePaths } from "../src/paths.js";
 import {
   briefingProofLine,
+  loadPreventionEvents,
+  recordPreventionHits,
   buildPreventionReceipt,
   computePreventionTrend,
   computeRecurrence,
@@ -82,7 +90,7 @@ describe("prevention receipt", () => {
     expect(receipt.events[0]).toEqual({
       at: ev(1, "current").at, id: "current", title: "current", source: "sensor",
       kind: "regex", stage: null, exit_code: null, message: null, incident: null, red_proven: false,
-      evidence: "documented",
+      evidence: "documented", evidence_provenance: "unknown",
     });
   });
 
@@ -103,40 +111,65 @@ describe("prevention receipt", () => {
       },
     } as unknown as LoadedMemory;
     const receipt = buildPreventionReceipt(
-      [{ ...ev(1, "refund-clamp"), kind: "test", stage: "pre-commit", exit_code: 1 }],
+      [{ ...ev(1, "refund-clamp"), kind: "test", stage: "pre-commit", exit_code: 1, provenance: { red_proven: false, incident: "prod #442" } }],
       [mem],
       emptyUsageIndex(),
       { since: new Date(NOW.getTime() - 7 * 86_400_000), now: NOW },
     );
     expect(receipt.events[0]?.incident).toBe("prod #442");
-    expect(renderPreventionReceipt(receipt)).toContain("↩ incident: prod #442");
+    expect(renderPreventionReceipt(receipt)).toContain("↩ incident declared: prod #442");
     // --share Markdown carries the incident, the title, and the growth-loop attribution footer.
     const share = renderPreventionReceiptShare(receipt);
-    expect(share).toContain("↩ incident: prod #442");
+    expect(share).toContain("↩ incident declared: prod #442");
     expect(share).toContain("**refunds must clamp to capture**");
     expect(share).toContain(HIVELORE_ATTRIBUTION);
   });
 
-  it("grades each prevention by evidence (proven / incident / documented) — honest empirical claim", () => {
+  it("grades each block with what its sensor carried AT THE TIME, never with later edits (Codex audit, 2026-12-15)", () => {
     const mkMem = (id: string, sensor: Record<string, unknown> | undefined): LoadedMemory => ({
       memory: { frontmatter: { id, title: id, ...(sensor ? { sensor } : {}) }, body: `# ${id}\n` },
     } as unknown as LoadedMemory);
-    const mems = [
-      mkMem("proven-one", { kind: "test", severity: "block", red_proven: true, incident: "prod #1" }),
-      mkMem("incident-one", { kind: "regex", severity: "block", incident: "prod #2" }),
-      mkMem("documented-one", { kind: "regex", severity: "block" }),
-    ];
+    // Today every sensor claims a red replay and an incident: only the snapshots may grade the blocks.
+    const mems = ["red-one", "incident-one", "documented-one", "old-one"].map((id) =>
+      mkMem(id, { kind: "test", severity: "block", red_proven: true, incident: "edited later" }));
     const receipt = buildPreventionReceipt(
-      [ev(1, "proven-one"), ev(2, "incident-one"), ev(3, "documented-one")],
+      [
+        { ...ev(1, "red-one"), provenance: { red_proven: true, incident: "prod #1" } },
+        { ...ev(2, "incident-one"), provenance: { red_proven: false, incident: "prod #2" } },
+        { ...ev(3, "documented-one"), provenance: { red_proven: false } },
+        ev(4, "old-one"), // logged before provenance snapshots
+      ],
       mems,
       emptyUsageIndex(),
       { since: new Date(NOW.getTime() - 7 * 86_400_000), now: NOW },
     );
-    expect(receipt.by_evidence).toEqual({ proven: 1, incident: 1, documented: 1 });
-    expect(receipt.events.find((r) => r.id === "proven-one")?.evidence).toBe("proven");
-    expect(receipt.events.find((r) => r.id === "incident-one")?.evidence).toBe("incident");
-    expect(receipt.events.find((r) => r.id === "documented-one")?.evidence).toBe("documented");
-    expect(renderPreventionReceipt(receipt)).toMatch(/Evidence: 1 red-proven · 1 incident-linked · 1 documented-only/);
+    expect(receipt.by_evidence).toEqual({ proven: 1, incident: 1, documented: 2 });
+    expect(receipt.evidence_unknown).toBe(1);
+    const row = (id: string) => receipt.events.find((r) => r.id === id)!;
+    expect(row("red-one")).toMatchObject({ evidence: "proven", evidence_provenance: "at-event", incident: "prod #1" });
+    expect(row("incident-one")).toMatchObject({ evidence: "incident", evidence_provenance: "at-event", red_proven: false });
+    expect(row("documented-one")).toMatchObject({ evidence: "documented", evidence_provenance: "at-event", incident: null });
+    expect(row("old-one")).toMatchObject({ evidence: "documented", evidence_provenance: "unknown", red_proven: false, incident: null });
+    const text = renderPreventionReceipt(receipt);
+    expect(text).toContain("Evidence at the time of each block: 1 oracle failed on its red revision at arming · 1 incident declared · 2 documented only (1 logged before provenance was kept). None of these confirms an incident.");
+    expect(text).not.toMatch(/\bproven\b|red-proven/i);
+  });
+
+  it("recordPreventionHits snapshots the sensor's evidence into the event", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "hivelore-prev-snap-"));
+    try {
+      const paths = resolveHaivePaths(root);
+      const fm = buildFrontmatter({ type: "gotcha", slug: "snap", scope: "team", status: "validated" });
+      fm.sensor = { kind: "test", severity: "block", message: "m", paths: [], autogen: false, last_fired: null,
+        command: "true", red_proven: true, red_ref: "a".repeat(40), incident: "INC-7" } as typeof fm.sensor;
+      await mkdir(path.join(paths.memoriesDir, "team"), { recursive: true });
+      await writeFile(path.join(paths.memoriesDir, "team", `${fm.id}.md`), serializeMemory({ frontmatter: fm, body: "# snap\n" }));
+      expect(await recordPreventionHits(paths, [fm.id], "sensor", NOW, { [fm.id]: { kind: "test", stage: "pre-commit" } })).toEqual([fm.id]);
+      const [event] = await loadPreventionEvents(paths);
+      expect(event).toMatchObject({ id: fm.id, kind: "test", provenance: { red_proven: true, red_ref: "a".repeat(40), incident: "INC-7" } });
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 
   it("share render turns an empty window into a forward CTA (not a dead zero), still attributed", () => {

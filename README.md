@@ -115,20 +115,26 @@ repo-authored commands), a proposal whose oracle *fails on the presumed-correct 
 an oracle that is still a **pending stub** cannot arm a block sensor, and an **unrunnable** command
 (not found, timeout) warns but never blocks — a broken harness must not masquerade as a failing test.
 Commands run with a **scrubbed environment** (test-runner basics only — no cloud credentials or
-tokens). And you can make the guarantee demonstrable: `--red-ref <pre-fix-commit>` replays the
-incident in a scratch worktree and requires the oracle to FAIL there — the sensor then records
-`red_proven: true`, shown in the prevention receipt. A crash is **not** a RED: if the oracle errors
+tokens). And you can make the guarantee checkable: `--red-ref <pre-fix-commit>` replays the
+pre-fix revision in a scratch worktree and requires the oracle to FAIL there — the sensor then records
+`red_proven: true`, and each block snapshots it into the prevention receipt. That shows the oracle
+tells the pre-fix revision from the fix. It does not by itself prove an incident: a test for a new
+feature fails before and passes after just the same. A crash is **not** a RED: if the oracle errors
 before reaching its assertion on the incident state (the guarded code doesn't exist yet, an import
 or syntax error, "no tests found"), the replay reports `red-unrunnable` and refuses to claim proof.
 Nor is a missing name (`b is not a function`, `undefined: Cap`), even next to a failed assertion: it may only
 mean the code did not exist yet. If that error *is* the symptom, say so with `replay_contract: tree`.
 Full behaviour verification (test generation, LLM evals) remains your test suite's job.
 
-**Replay the proof any time (v0.69.0).** The sensor keeps `red_ref` (and `fix_ref`) as full SHAs, so
+**Replay the oracle any time (v0.69.0).** The sensor keeps `red_ref` (and `fix_ref`) as full SHAs, so
 the next agent can re-check it: `hivelore sensors replay <id>` runs the oracle on the incident
 revision (it must fail) and on HEAD (it must pass), each in a scratch worktree, and answers `match`,
 `mismatch`, `unavailable` or `execution_error`. `hivelore why` and `ci why` show the last result with
-the command to rerun it. A scenario written *with* the fix does not exist at the incident revision:
+the command to rerun it, and the incident only as declared (`incident`), never as confirmed. Since
+v0.69.3 a result is tied to a fingerprint of the oracle it ran (command, red revision, contract,
+timeout): once that oracle changes, the old result is shown as no longer applying. Under
+`replay_contract: tree` it stays current only while nothing outside `.ai/` changed since the commit
+the runner ran from. A scenario written *with* the fix does not exist at the incident revision:
 set `replay_contract: tree` and the runner runs from your checkout with `HIVELORE_REPLAY_TREE`
 pointing at the revision under test, writing its verdict to `HIVELORE_REPLAY_RESULT` (no verdict =
 `execution_error`, never a pass). `replay_only: true` keeps a slow replay out of the commit gate.

@@ -59,7 +59,7 @@ import {
   sensorInputLimitViolation,
 } from "@hivelore/mcp";
 import { executeCommandSensors } from "../utils/command-sensors.js";
-import { replaySensor, saveReplayResult } from "../utils/replay.js";
+import { replaySensor, resolveCommit, saveReplayResult } from "../utils/replay.js";
 import { commandScopeHash, evaluation, gitHeadSha } from "../utils/sensor-evaluations.js";
 import { ui } from "../utils/ui.js";
 
@@ -168,7 +168,7 @@ export function registerSensors(program: Command): void {
         );
         if ("absent" in row && row.absent) console.log(`     ${ui.dim("only when missing:")} ${row.absent}`);
         if (row.paths.length > 0) console.log(`     ${ui.dim("paths:")} ${row.paths.join(", ")}`);
-        if (row.red_proven) console.log(`     ${ui.green("✓ RED-proven")}${row.incident ? ` — ${row.incident}` : ""}`);
+        if (row.red_proven) console.log(`     ${ui.green("✓ failed on its red revision at arming")}${row.incident ? ` — ${row.incident}` : ""}`);
         if (row.last_fired) console.log(`     ${ui.dim("last fired:")} ${row.last_fired}`);
         if (brittle) console.log(`     ${ui.yellow("⚠ brittle:")} ${brittle} — consider rewriting or retiring this sensor`);
       }
@@ -583,7 +583,7 @@ export function registerSensors(program: Command): void {
     .option("--severity <severity>", "block | warn", "block")
     .option("--message <text>", "fix message shown when it fires")
     .option("--incident <ref>", "provenance: the incident this sensor guards (e.g. 'prod #442') — shown when it fires and in the receipt")
-    .option("--red-ref <ref>", "kind=shell|test: pre-fix commit/ref — validation replays it in a scratch worktree and requires the oracle to FAIL there (records red_proven)")
+    .option("--red-ref <ref>", "kind=shell|test: pre-fix commit/ref — validation replays it in a scratch worktree and requires the oracle to FAIL there (records red_proven; shows the oracle fails before the fix, not that an incident occurred)")
     .option("--fix-ref <ref>", "kind=shell|test: the commit that fixed the incident (recorded for `why` and `sensors replay`)")
     .option("--flags <flags>", "regex flags (e.g. i)")
     .option("--paths <csv>", "override scope paths (defaults to the memory anchors)")
@@ -971,7 +971,7 @@ export function registerSensors(program: Command): void {
   sensors
     .command("replay <memory-id>")
     .description(
-      "Replay a shell/test oracle's incident proof: it must FAIL at the incident revision (red_ref, or\n" +
+      "Replay a shell/test oracle: it must FAIL at the incident revision (red_ref, or\n" +
       "  --red) and PASS at --green (default HEAD), each in a scratch worktree. Prints match, mismatch,\n" +
       "  unavailable or execution_error; the last result is kept for `hivelore why`. Exit 0 only on match.",
     )
@@ -1009,7 +1009,12 @@ export function registerSensors(program: Command): void {
         return;
       }
       const result = await replaySensor(root, id, sensor, { red, green: opts.green }, found.filePath);
-      await saveReplayResult(paths, result);
+      // Only a replay of the CONFIGURED red revision may stand for the sensor in `why`. An exploratory
+      // --red keeps its JSON output but never overwrites that result (Codex review, 0.69.3).
+      const configuredRed = sensor.red_ref ? await resolveCommit(root, sensor.red_ref) : undefined;
+      const onConfiguredRed = configuredRed !== undefined && result.red.sha === configuredRed;
+      if (onConfiguredRed) await saveReplayResult(paths, result);
+      else if (!opts.json) console.log(ui.dim(`  red revision ${result.red.sha.slice(0, 7)} is not the configured red_ref: result not kept for \`hivelore why\``));
       if (opts.json) {
         console.log(JSON.stringify(result, null, 2));
       } else {

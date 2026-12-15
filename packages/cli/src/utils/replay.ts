@@ -23,6 +23,7 @@ import {
   isHarnessErrorOutput,
   unestablishedRedLine,
   judgeReplaySide,
+  oracleFingerprint,
   replayResultFile,
   scrubbedCommandEnv,
   type HaivePaths,
@@ -128,6 +129,8 @@ export async function replaySensor(
   const contract = sensor.replay_contract === "tree" ? "tree" : "exit-code";
   // Tree contract: record which runner judged both sides, and whether it was the committed one.
   const runner = contract === "tree" ? await runnerProvenance(root, memoryFile) : undefined;
+  // What this replay executes, so the result is never shown for an oracle changed since.
+  const oracle = oracleFingerprint(sensor);
   // Sequential: two concurrent builds of the same repository fight over caches and ports.
   const red = await runSide(root, memoryId, sensor, "red", refs.red);
   const green = await runSide(root, memoryId, sensor, "green", refs.green);
@@ -139,6 +142,7 @@ export async function replaySensor(
     at: new Date().toISOString(),
     contract,
     ...(runner ? { runner } : {}),
+    oracle,
   };
 }
 

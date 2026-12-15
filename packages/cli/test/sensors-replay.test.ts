@@ -99,8 +99,60 @@ describe("hivelore sensors replay", () => {
 
     // `why` now states the proof, against HEAD, with the command to re-check it.
     const why = await cli(repo, ["why", "src/calc.js"]);
-    expect(why.stdout).toContain(`Proven: fails at ${redSha.slice(0, 7)}, passes at HEAD, fixed in ${fixSha.slice(0, 7)}`);
+    expect(why.stdout).toContain(`Replayed ${out.at.slice(0, 10)}: the scenario reports the faulty behaviour at ${redSha.slice(0, 7)} and the expected one at HEAD, fix commit ${fixSha.slice(0, 7)}`);
+    expect(why.stdout).toContain("incident declared, not independently confirmed: calc #1");
+    expect(why.stdout).toContain(`Scope: tracked files outside .ai/ unchanged since checkout ${armedSha.slice(0, 7)}; ignored, generated and external inputs not checked`);
     expect(why.stdout).toContain(`rerun: hivelore sensors replay ${id}`);
+    expect(why.stdout).not.toContain("Proven");
+    expect(out.oracle.hash).toMatch(/^[0-9a-f]{64}$/);
+
+    // A file the runner reads changes after the replay: its freshness is unknown (Codex audit + review).
+    await writeFile(path.join(repo, "src/calc.js"), "module.exports = () => 3;\n");
+    await git(repo, ["commit", "-qam", "change what the runner reads"]);
+    const stale = (await cli(repo, ["why", "src/calc.js"])).stdout;
+    expect(stale).toContain(`ran from checkout ${armedSha.slice(0, 7)}; files outside .ai/ changed since, so whether it still holds is unknown`);
+    expect(stale).not.toContain("Replayed ");
+  });
+
+  it("a branch used as red_ref that moves makes the stored replay history (Codex review of 20ebd44)", async () => {
+    await git(repo, ["branch", "incident", redSha]);
+    const id = await writeMemory("calc-branch", {
+      command: "node -e \"process.exit(require('./src/calc.js')() === 2 ? 0 : 1)\"", red_ref: "incident",
+    });
+    expect(JSON.parse((await cli(repo, ["sensors", "replay", id, "--commands", "--json"])).stdout).state).toBe("match");
+    expect((await cli(repo, ["why", "src/calc.js"])).stdout).toContain("Replayed ");
+    await git(repo, ["branch", "-f", "incident", fixSha]);
+    const moved = (await cli(repo, ["why", "src/calc.js"])).stdout;
+    expect(moved).toContain(`tested another red revision (${redSha.slice(0, 7)}) than the configured one (${fixSha.slice(0, 7)})`);
+    expect(moved).not.toContain("Replayed ");
+    await git(repo, ["branch", "-D", "incident"]);
+    expect((await cli(repo, ["why", "src/calc.js"])).stdout).toContain("does not resolve here, so it is history only");
+  });
+
+  it("an exploratory --red never replaces the configured replay (Codex review)", async () => {
+    const id = await writeMemory("calc-red", {
+      command: "node -e \"process.exit(require('./src/calc.js')() === 2 ? 0 : 1)\"", red_ref: fixSha,
+    });
+    // Configured red = the fix itself: the oracle passes there, so the configured replay is a mismatch.
+    expect(JSON.parse((await cli(repo, ["sensors", "replay", id, "--commands", "--json"])).stdout).state).toBe("mismatch");
+    const explored = JSON.parse((await cli(repo, ["sensors", "replay", id, "--commands", "--json", "--red", redSha])).stdout);
+    expect(explored.state).toBe("match");
+    const why = (await cli(repo, ["why", "src/calc.js"])).stdout;
+    expect(why).toContain("Replay mismatch");
+    expect(why).not.toContain("Replayed ");
+  });
+
+  it("a command replaced by one that always passes never keeps the old replay (Codex audit, 2026-12-15)", async () => {
+    const id = await writeMemory("calc-swap", {
+      command: "node -e \"process.exit(require('./src/calc.js')() === 2 ? 0 : 1)\"", red_ref: redSha,
+    });
+    const first = JSON.parse((await cli(repo, ["sensors", "replay", id, "--commands", "--json"])).stdout);
+    expect(first.state).toBe("match");
+    expect((await cli(repo, ["why", "src/calc.js"])).stdout).toContain("no incident declared, so not an incident proof");
+    await writeMemory("calc-swap", { command: "node -e 'process.exit(0)'", red_ref: redSha });
+    const why = (await cli(repo, ["why", "src/calc.js"])).stdout;
+    expect(why).toContain("ran a different oracle");
+    expect(why).not.toContain("Replayed ");
   });
 
   it("refuses to run a repo-authored command without the opt-in, and says how to allow it", async () => {
@@ -119,7 +171,7 @@ describe("hivelore sensors replay", () => {
     expect(out.runner).toEqual({ sha: fixSha, working_copy: true });
     const why = await cli(repo, ["why", "src/calc.js"]);
     expect(why.stdout).toContain("Working-copy check, not a proof");
-    expect(why.stdout).not.toContain("Proven:");
+    expect(why.stdout).not.toContain("Replayed ");
   });
 
   it("a memory whose command was edited locally gives a working check, never a proof (Codex review)", async () => {
@@ -130,7 +182,7 @@ describe("hivelore sensors replay", () => {
     await writeMemory("calc-edited", { command: "node scripts/calc-replay.cjs # edited", replay_contract: "tree", red_ref: redSha });
     const out = JSON.parse((await cli(repo, ["sensors", "replay", id, "--commands", "--json"])).stdout);
     expect(out.runner.working_copy).toBe(true);
-    expect((await cli(repo, ["why", "src/calc.js"])).stdout).not.toContain("Proven:");
+    expect((await cli(repo, ["why", "src/calc.js"])).stdout).not.toContain("Replayed ");
   });
 
   it("legacy exit-code oracle: replays inside each worktree", async () => {

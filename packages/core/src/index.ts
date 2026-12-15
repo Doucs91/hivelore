@@ -37,6 +37,7 @@ export * from "./harness-report.js";
 export * from "./rules-audit.js";
 export * from "./doc-caveats.js";
 export * from "./replay.js";
+export * from "./oracle-fingerprint.js";
 export * from "./capture-proposals.js";
 export * from "./corrections.js";
 export * from "./command-guards.js";

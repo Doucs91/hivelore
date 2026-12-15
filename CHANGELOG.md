@@ -4,6 +4,53 @@ All notable changes to Hivelore are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) loosely and the
 project follows semantic versioning once it ships its first stable release.
 
+## [0.69.3] — Replays say what they observed, and only for the oracle they ran
+
+Field audit by Codex in AgentHub, after workstream 3 showed that a test failing before a commit and
+passing after it does not prove an incident: of six such pairs drawn from real histories, four were
+new features.
+
+- **`why` and `ci why` no longer print "Proven".** A replay now reads "Replayed <date>: fails at X
+  (exit 1), passes at HEAD (exit 0). The oracle tells the two revisions apart", followed by the
+  incident as declared ("incident declared, not independently confirmed: …"), or by "no incident
+  declared, so not an incident proof".
+- **A replay is tied to the oracle it ran.**
+  - Each result records a fingerprint of the command, the red revision, the replay contract and the
+    timeout. When any of them changes, `why` says the old replay no longer applies. Before, a command
+    replaced by one that always passes kept the old proof until the next replay.
+  - Under `replay_contract: tree` the runner can read any file of the checkout, so a result stays
+    current only while nothing outside `.ai/` differs from the commit it ran from. Otherwise `why` says
+    whether it still holds is unknown.
+  - `sensors replay --red <other>` still prints its result but no longer replaces the replay of the
+    configured `red_ref`. At display time `red_ref` is resolved again: when a branch used as `red_ref`
+    has moved, or no longer resolves, the stored result is shown as history.
+  - A match is a dated observation that states its scope. Under the tree contract, the scope is the
+    tracked files outside `.ai/`, with ignored, generated and external inputs unchecked. Under the
+    exit-code contract, the run happened inside each revision, with installed dependencies unchecked.
+  - Results written before this release are not shown as current.
+- **The prevention receipt grades each block with what its sensor carried at the time.** Each new
+  prevention event snapshots `red_proven`, `red_ref` and `incident`. Editing a sensor afterwards no
+  longer upgrades a past block from `documented` to `proven`. Older events count as documented, and
+  the receipt says how many predate the snapshot. The JSON keeps its fields and values; it adds
+  `evidence_provenance` per row and `evidence_unknown`. The text no longer says "red-proven" and states
+  that none of the grades confirms an incident.
+- **`finish --mode read` names what it cannot verify.** Without a baseline it says that read
+  completion cannot be verified, and why (none recorded, or recorded on another branch). A moved
+  `HEAD` is reported as `read-task-head-moved` with both revisions and the files that differ between
+  them, instead of `read-task-modified-files` with an empty file list.
+- Wording aligned in `sensors propose`, `propose_sensor`, `mem_tried`, `doctor` and the README.
+
+## [0.69.2] — A merged release no longer fails `finish`
+
+- **`enforce finish` accepts a release tag below a merge commit.** When a release is tagged on a PR
+  branch and the PR is merged with a merge commit, `main` ends on a commit that carries no tag. `finish`
+  required the tag at `HEAD`, so it failed on `main` right after every such merge, although the published
+  tag already held all of `HEAD`'s code. The only way out it offered was to move a published tag. It now
+  passes with `release-tag-covers-head` when the tag is an ancestor of `HEAD` and everything that
+  changed since is release-neutral: `.ai/`, `docs/`, or Markdown at the root. That is an allowlist on
+  purpose, because a build config, the lockfile or a source file renamed away also change what would be
+  published (found in Codex's review). Anything else after the tag still fails `release-tag-missing`.
+
 ## [0.69.1] — A function that did not exist yet is not an incident
 
 - **`sensors replay` and `--red-ref` no longer accept a missing name as a proof.** With an exit-code

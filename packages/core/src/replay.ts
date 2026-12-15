@@ -1,10 +1,11 @@
 /**
- * Replayable incident proofs — the pure half of `hivelore sensors replay`.
+ * Replayable oracles — the pure half of `hivelore sensors replay`.
  *
- * A shell/test sensor that records `red_ref` (the revision where the incident exists) can be
+ * A shell/test sensor that records `red_ref` (the revision where the faulty behaviour exists) can be
  * replayed on demand: the oracle must FAIL there and PASS on the revision under test (HEAD by
- * default). That turns "a test is routed to this lesson" into "this scenario reproduces the
- * incident before the fix and not after", re-checkable by the next agent in one command.
+ * default). That turns "a test is routed to this lesson" into "this oracle tells the revision
+ * before the fix from the one after", re-checkable by the next agent in one command. It does not
+ * by itself establish an incident: a new feature fails before and passes after just the same.
  *
  * Four outcomes, kept distinct on purpose (pilot of field reports #8/#9/#11, 2026-12-11):
  * - match           the scenario ran and saw what was expected on that side;
@@ -44,6 +45,8 @@ export interface ReplaySideResult {
   state: ReplayState;
   detail: string;
   observations?: Record<string, unknown>;
+  /** Exit-code contract: the oracle's exit code on this side, as observed (null = did not finish). */
+  exit_code?: number | null;
 }
 
 export interface ReplayResult {
@@ -60,6 +63,12 @@ export interface ReplayResult {
    * actually run) may not be the committed one, so the result is a working check, never a proof.
    */
   runner?: { sha: string; working_copy: boolean };
+  /**
+   * What was executed (see oracle-fingerprint.ts). A result whose fingerprint differs from the
+   * oracle's current one is history about another oracle, never the current proof. Absent on
+   * results written before 0.69.3.
+   */
+  oracle?: { hash: string };
 }
 
 const VERDICTS = new Set(["match", "mismatch", "unavailable"]);
@@ -122,18 +131,19 @@ export function judgeReplaySide(
     };
   }
   const passed = run.exit_code === 0;
+  const withExit = (r: ReplaySideResult): ReplaySideResult => ({ ...r, exit_code: run.exit_code });
   // A harness failure (no tests found, module missing) is not an assertion, on either side.
   if (!passed && run.harness_error) {
-    return { ...base, state: "execution_error", detail: `the oracle errored before its assertion — ${lastLine(run.output_tail)}` };
+    return withExit({ ...base, state: "execution_error", detail: `the oracle errored before its assertion — ${lastLine(run.output_tail)}` });
   }
   if (side === "green") {
-    return passed
+    return withExit(passed
       ? { ...base, state: "match", detail: "the oracle passes" }
-      : { ...base, state: "mismatch", detail: `the oracle fails after the fix — ${lastLine(run.output_tail) || `exit ${run.exit_code}`}` };
+      : { ...base, state: "mismatch", detail: `the oracle fails after the fix — ${lastLine(run.output_tail) || `exit ${run.exit_code}`}` });
   }
-  if (passed) return { ...base, state: "mismatch", detail: "the oracle PASSES on the incident state — it does not catch the incident" };
-  if (run.missing_name) return { ...base, state: "execution_error", detail: `${UNESTABLISHED_RED} — ${run.missing_name}` };
-  return { ...base, state: "match", detail: `the oracle fails on the incident — ${lastLine(run.output_tail) || `exit ${run.exit_code}`}` };
+  if (passed) return withExit({ ...base, state: "mismatch", detail: "the oracle PASSES on the red revision — it does not tell the revisions apart" });
+  if (run.missing_name) return withExit({ ...base, state: "execution_error", detail: `${UNESTABLISHED_RED} — ${run.missing_name}` });
+  return withExit({ ...base, state: "match", detail: `the oracle fails on the red revision — ${lastLine(run.output_tail) || `exit ${run.exit_code}`}` });
 }
 
 const SEVERITY: Record<ReplayState, number> = { match: 0, unavailable: 1, mismatch: 2, execution_error: 3 };
@@ -153,34 +163,86 @@ export interface ReplayProofSensor {
 }
 
 /**
- * One line for `why` / `ci why`: what proves this lesson, and how to re-check it.
- * Returns undefined for sensors that carry no incident proof.
+ * One line for `why` / `ci why`: what the last replay observed, and how to re-check it.
+ * Returns undefined for sensors that carry no replayable evidence.
+ *
+ * Wording rule (workstream 3, 2026-12-14): a test that fails before a commit and passes after it
+ * shows that the oracle tells the two revisions apart. A new feature does exactly the same, since
+ * its behaviour did not exist yet: 4 of the 6 red/green pairs drawn there were `feat:` commits.
+ * So a replay is never called an incident proof. A declared `incident` is shown as declared;
+ * nothing here can confirm it independently.
+ *
+ * `currentOracle` is the fingerprint of the oracle as it would run now. A stored result recorded
+ * for another fingerprint, or with none, is history about some oracle, not the current one.
+ * `checkoutUnchanged` (tree contract): the trusted checkout still matches the runner's commit
+ * outside `.ai/`; otherwise the runner or a file it reads may have changed, so freshness is unknown.
+ * Even then a match is a dated observation whose scope is stated: ignored, generated and external
+ * inputs can change under a clean checkout (Codex review of 20ebd44).
+ * `configuredRedSha`: what `red_ref` resolves to now (null: it does not resolve). A moved branch
+ * used as `red_ref` makes the stored result history. Undefined: the caller did not resolve it, and
+ * only a hexadecimal `red_ref` can be compared.
  */
 export function renderReplayProof(
   memoryId: string,
   sensor: ReplayProofSensor,
   last: ReplayResult | undefined,
   headSha: string | undefined,
+  currentOracle?: string,
+  checkoutUnchanged?: boolean,
+  configuredRedSha?: string | null,
 ): string | undefined {
   if (sensor.kind !== "shell" && sensor.kind !== "test") return undefined;
   const short = (sha: string): string => sha.slice(0, 7);
   const rerun = `rerun: hivelore sensors replay ${memoryId}`;
-  const fix = sensor.fix_ref ? `, fixed in ${short(sensor.fix_ref)}` : "";
+  const fix = sensor.fix_ref ? `, fix commit ${short(sensor.fix_ref)}` : "";
+  const incident = sensor.incident
+    ? `; incident declared, not independently confirmed: ${sensor.incident}`
+    : "; no incident declared, so not an incident proof";
   if (last) {
+    const date = last.at.slice(0, 10);
+    if (!last.oracle) {
+      return `Replay of ${date} predates oracle fingerprints: it may have run another command or scenario, so it is not shown as current — ${rerun}`;
+    }
+    if (currentOracle === undefined || last.oracle.hash !== currentOracle) {
+      return `Replay of ${date} ran a different oracle (the command, scenario or red revision changed since), so it no longer applies — ${rerun}`;
+    }
+    if (sensor.red_ref) {
+      if (configuredRedSha === null) {
+        return `Replay of ${date} tested red revision ${short(last.red.sha)}, but the configured red_ref (${sensor.red_ref}) does not resolve here, so it is history only — ${rerun}`;
+      }
+      const configured = configuredRedSha ?? (/^[0-9a-f]{7,40}$/i.test(sensor.red_ref) ? sensor.red_ref : undefined);
+      if (configured && !last.red.sha.toLowerCase().startsWith(configured.toLowerCase())) {
+        return `Replay of ${date} tested another red revision (${short(last.red.sha)}) than the configured one (${short(configured)}), so it does not apply — ${rerun}`;
+      }
+    }
     const where = headSha && last.green.sha === headSha ? "HEAD" : short(last.green.sha);
     if (last.state === "match" && last.runner?.working_copy) {
-      return `Working-copy check, not a proof (runner had uncommitted changes): failed at ${short(last.red.sha)}, passed at ${where} (${last.at.slice(0, 10)}) — commit the runner, then ${rerun}`;
+      return `Working-copy check, not a proof (runner had uncommitted changes): failed at ${short(last.red.sha)}, passed at ${where} (${date}) — commit the runner, then ${rerun}`;
+    }
+    if (last.contract === "tree" && checkoutUnchanged !== true) {
+      const from = last.runner?.sha ? ` from checkout ${short(last.runner.sha)}` : "";
+      return `Replay of ${date} (${last.state.replace("_", " ")}) ran${from}; files outside .ai/ changed since, so whether it still holds is unknown — ${rerun}`;
     }
     if (last.state === "match") {
-      return `Proven: fails at ${short(last.red.sha)}, passes at ${where}${fix} (replayed ${last.at.slice(0, 10)}) — ${rerun}`;
+      const observed = last.contract === "tree"
+        ? `the scenario reports the faulty behaviour at ${short(last.red.sha)} and the expected one at ${where}`
+        : `fails at ${short(last.red.sha)}${exitNote(last.red)}, passes at ${where}${exitNote(last.green)}`;
+      const scope = last.contract === "tree"
+        ? `Scope: tracked files outside .ai/ unchanged since checkout ${short(last.runner?.sha ?? "")}; ignored, generated and external inputs not checked`
+        : "Scope: run inside each revision; installed dependencies and external inputs not checked";
+      return `Replayed ${date}: ${observed}${fix}. The oracle tells the two revisions apart${incident}. ${scope} — ${rerun}`;
     }
     const failing = last.red.state !== "match" ? last.red : last.green;
-    return `Replay ${last.state.replace("_", " ")} (${last.at.slice(0, 10)}), ${failing.side} side: ${failing.detail} — ${rerun}`;
+    return `Replay ${last.state.replace("_", " ")} (${date}), ${failing.side} side: ${failing.detail} — ${rerun}`;
   }
   // Only a revision, no verdict yet: name it without claiming what it shows.
-  if (sensor.red_ref) return `Incident revision recorded: ${short(sensor.red_ref)}${fix}; not replayed on this checkout — ${rerun}`;
-  if (sensor.red_proven) return "Historical proof: failed on the incident state when armed (revision not recorded)";
+  if (sensor.red_ref) return `Red revision recorded: ${short(sensor.red_ref)}${fix}; not replayed on this checkout — ${rerun}`;
+  if (sensor.red_proven) return "Recorded at arming: the oracle failed on the red revision (revision not kept, cannot be replayed)";
   return undefined;
+}
+
+function exitNote(side: ReplaySideResult): string {
+  return typeof side.exit_code === "number" ? ` (exit ${side.exit_code})` : "";
 }
 
 function lastLine(text: string): string {

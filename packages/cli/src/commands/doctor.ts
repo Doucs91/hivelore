@@ -534,7 +534,7 @@ export function registerDoctor(program: Command): void {
           severity: "error",
           code: "command-sensors-block-without-red",
           section: "Protection" as DoctorSection,
-          message: `${unprovenBlocks.length} blocking command/test sensor(s) predate mandatory prove-RED and cannot substantiate their incident claim.`,
+          message: `${unprovenBlocks.length} blocking command/test sensor(s) predate mandatory prove-RED: nothing shows they fail on a red revision.`,
           fix: "Re-propose each sensor with --red-ref <pre-fix-commit>, or demote it to warn.",
         });
       }

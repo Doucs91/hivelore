@@ -2512,6 +2512,99 @@ describe("Hivelore CLI integration", () => {
     }
   });
 
+  it("finish gate accepts the release tag on a merged branch, not only at the merge commit", async () => {
+    const repo = await mkdtemp(path.join(tmpdir(), "haive-finish-merged-tag-"));
+    const remote = await mkdtemp(path.join(tmpdir(), "haive-finish-merged-remote-"));
+    try {
+      await exec("git", ["init", "--bare"], { cwd: remote });
+      await exec("git", ["init", "-b", "main"], { cwd: repo });
+      await exec("git", ["config", "user.email", "test@example.com"], { cwd: repo });
+      await exec("git", ["config", "user.name", "Hivelore Test"], { cwd: repo });
+      await writeLockstepPackageJsons(repo, "0.1.0");
+      await mkdir(path.join(repo, "packages/cli/src"), { recursive: true });
+      await writeFile(path.join(repo, "packages/cli/src/index.ts"), "export const initial = true;\n", "utf8");
+      await run(repo, ["init", "--manual", "--no-mcp-setup", "--stack", "none", "--no-bootstrap", "--dir", repo]);
+      await exec("git", ["add", "."], { cwd: repo });
+      await exec("git", ["commit", "-m", "initial"], { cwd: repo });
+      await exec("git", ["remote", "add", "origin", remote], { cwd: repo });
+      await exec("git", ["push", "-u", "origin", "main"], { cwd: repo });
+
+      // Released from a PR branch: bump, tag, then a docs-only commit after the tag.
+      await exec("git", ["checkout", "-b", "fix/thing"], { cwd: repo });
+      await writeFile(path.join(repo, "packages/cli/src/index.ts"), "export const fixed = true;\n", "utf8");
+      await writeLockstepPackageJsons(repo, "0.1.1");
+      await exec("git", ["add", "."], { cwd: repo });
+      await exec("git", ["commit", "-m", "fix (v0.1.1)"], { cwd: repo });
+      await exec("git", ["tag", "v0.1.1"], { cwd: repo });
+      await exec("git", ["push", "origin", "v0.1.1"], { cwd: repo });
+      await writeFile(path.join(repo, "NOTES.md"), "after the release\n", "utf8");
+      await exec("git", ["add", "."], { cwd: repo });
+      await exec("git", ["commit", "-m", "docs: notes"], { cwd: repo });
+
+      // The PR is merged with a merge commit: HEAD carries no tag, yet the tag covers its code.
+      await exec("git", ["checkout", "main"], { cwd: repo });
+      await exec("git", ["merge", "--no-ff", "-m", "Merge pull request #1", "fix/thing"], { cwd: repo });
+      await exec("git", ["push"], { cwd: repo });
+
+      const finish = async () => {
+        const result = await runAllowFailure(repo, ["enforce", "finish", "--mode", "release", "--json", "--dir", repo]);
+        return (JSON.parse(result.stdout) as { findings: Array<{ code: string; message: string }> }).findings;
+      };
+      const merged = await finish();
+      expect(merged.map((f) => f.code)).not.toContain("release-tag-missing");
+      expect(merged.find((f) => f.code === "release-tag-covers-head")?.message).toContain("v0.1.1");
+
+      // Codex review: whatever could change the published package voids the cover, even when the
+      // usual shippable filter would not see it — a source renamed away, a non-ASCII source path
+      // (quoted by plain `git diff`), a build config, the lockfile.
+      await writeFile(path.join(repo, "packages/cli/src/été.ts"), "export const x = 1;\n", "utf8");
+      await writeFile(path.join(repo, "packages/cli/src/gone.ts"), "export const g = 1;\n", "utf8");
+      await exec("git", ["add", "."], { cwd: repo });
+      await exec("git", ["commit", "-m", "fix: two more files (v0.1.2)"], { cwd: repo });
+      await writeLockstepPackageJsons(repo, "0.1.2");
+      await exec("git", ["add", "."], { cwd: repo });
+      await exec("git", ["commit", "-m", "release 0.1.2"], { cwd: repo });
+      await exec("git", ["tag", "v0.1.2"], { cwd: repo });
+      // Only the tag is pushed, so the shippable files since upstream make finish reach the tag check.
+      await exec("git", ["push", "origin", "v0.1.2"], { cwd: repo });
+      const voids: Array<[string, () => Promise<unknown>]> = [
+        // Into docs/, which is release-neutral: only --no-renames keeps the vanished source visible.
+        ["source renamed away", async () => { await mkdir(path.join(repo, "docs"), { recursive: true }); return exec("git", ["mv", "packages/cli/src/gone.ts", "docs/example.ts"], { cwd: repo }); }],
+        ["non-ASCII source", () => writeFile(path.join(repo, "packages/cli/src/été.ts"), "export const x = 2;\n", "utf8")],
+        ["build config", async () => writeFile(path.join(repo, "packages/cli/tsup.config.ts"), "export default {};\n", "utf8")],
+        ["lockfile", async () => writeFile(path.join(repo, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\n", "utf8")],
+      ];
+      for (const [label, change] of voids) {
+        await change();
+        await exec("git", ["add", "-A"], { cwd: repo });
+        await exec("git", ["commit", "-m", `chore: ${label}`], { cwd: repo });
+        const codes = (await finish()).map((f) => f.code);
+        expect(codes, label).toContain("release-tag-missing");
+        expect(codes, label).not.toContain("release-tag-covers-head");
+        await exec("git", ["reset", "--hard", "HEAD~1"], { cwd: repo });
+      }
+      // The witness still holds: a memory after the tag keeps it covering HEAD.
+      await mkdir(path.join(repo, ".ai/memories/team"), { recursive: true });
+      await writeFile(path.join(repo, ".ai/memories/team/note.md"), "a lesson\n", "utf8");
+      await exec("git", ["add", "."], { cwd: repo });
+      await exec("git", ["commit", "-m", "docs(memory): a lesson"], { cwd: repo });
+      expect((await finish()).find((f) => f.code === "release-tag-covers-head")?.message).toContain("v0.1.2");
+      await exec("git", ["reset", "--hard", "HEAD~1"], { cwd: repo });
+
+      // Shippable code after the tag, without a new version: the tag no longer covers HEAD.
+      await writeFile(path.join(repo, "packages/cli/src/index.ts"), "export const fixed = true;\nexport const more = true;\n", "utf8");
+      await exec("git", ["add", "."], { cwd: repo });
+      await exec("git", ["commit", "-m", "more code, no bump"], { cwd: repo });
+      await exec("git", ["push"], { cwd: repo });
+      const drifted = (await finish()).map((f) => f.code);
+      expect(drifted).toContain("release-tag-missing");
+      expect(drifted).not.toContain("release-tag-covers-head");
+    } finally {
+      await rm(repo, { recursive: true, force: true });
+      await rm(remote, { recursive: true, force: true });
+    }
+  });
+
   it("finish gate blocks when pushed GitHub Actions runs did not pass", async () => {
     const repo = await mkdtemp(path.join(tmpdir(), "haive-finish-actions-failed-"));
     const remote = await mkdtemp(path.join(tmpdir(), "haive-finish-actions-remote-"));
